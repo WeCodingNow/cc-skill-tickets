@@ -19,6 +19,7 @@ lists what is not settled.
 - [Taking a ticket](#taking-a-ticket)
 - [The context ticket](#the-context-ticket)
 - [Storage and commits](#storage-and-commits)
+- [History](#history)
 - [Worktrees](#worktrees)
 - [Versioning](#versioning)
 - [Enforcement](#enforcement)
@@ -220,10 +221,32 @@ The skill detects the storage mode from the filesystem:
 repository.
 
 One state transition is one commit: the ticket file and its ledger line
-together. The subject is a short imperative naming the ticket by slug, such as
-`take store-engine-seam` or `block store-engine-seam on human review`. Commit
-messages carry no issue-tracker keys and no attribution trailers. Nothing is
-pushed unless the human asks.
+together. Commit messages carry no issue-tracker keys and no attribution
+trailers. Nothing is pushed unless the human asks. The message forms are in
+[History](#history).
+
+## History
+
+The ticket state is versioned in git, and the history is the system's record:
+the life of a ticket — appearing in `backlog`, being claimed, blocking,
+being released, being finished — must be readable straight from the log of
+the repository that holds `.tickets/`, with no other source needed. This is
+why one state transition is one commit, why the ledger line moves in the same
+commit as the ticket file, and why `lint` treats a dangling state as a defect:
+a broken invariant is not just a wrong file, it is a hole in the record.
+
+The subject forms follow the storage mode:
+
+- **Nested repository** — a short imperative naming the ticket by slug, such
+  as `take store-engine-seam` or `block store-engine-seam on human review`.
+  In a repository that holds only tickets, the subject needs no namespace.
+- **In-project** — the same imperative under an `ai(ticket):` prefix, such as
+  `ai(ticket): take store-engine-seam`, so ticket commits are separable from
+  the project's own history by subject alone.
+
+Ticket creation and archiving are transitions too, and get the same treatment:
+a ticket appears with its `new` commit and leaves the root with its `archive`
+commit, so the log covers the whole life from creation to the archive move.
 
 ## Worktrees
 

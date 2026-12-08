@@ -2,12 +2,12 @@
 name: tickets
 description: Local ticket system for long-running, ordered work in this repository — one markdown file per ticket in .tickets/, TODO.md as the ledger. Use when the user mentions tickets, asks to take, create, block, release or finish a ticket, to initialize or check the ticket system, or invokes /tickets.
 allowed-tools:
-  - Bash(${CLAUDE_SKILL_DIR}/scripts/tickets *)
+  - Bash(*/.claude/skills/tickets/scripts/tickets *)
 hooks:
   Stop:
     - hooks:
         - type: command
-          command: "${CLAUDE_PROJECT_DIR:-$HOME}/.claude/skills/tickets/scripts/tickets-stop.sh"
+          command: "${HOME}/.claude/skills/tickets/scripts/tickets-stop.sh"
 ---
 
 # Tickets

@@ -84,12 +84,3 @@ state moves only through `done`, `block` or `release`.
   then `take`.
 - Every ticket mentioned in a body appears in that ticket's `depends`
   frontmatter list.
-
-## Parallel batches
-
-A batch is a DAG, so a session holding the claim may parallelize it: sort
-the batch into layers whose dependencies are done, run one subagent per
-ticket of a layer in an isolated worktree, and land each layer before the
-next. The orchestrating session stays the only writer of tickets, the
-ledger and ticket commits. Tickets that edit the same files go in separate
-layers even when no dependency connects them.

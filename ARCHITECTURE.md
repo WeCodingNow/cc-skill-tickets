@@ -170,8 +170,8 @@ one session. Within the batch, each ticket keeps its own lifecycle: finish,
 block or release each one separately, and record any wait on a batch mate in
 the ticket body.
 
-The batch is a directed acyclic graph, so the session can schedule it. See
-[Open decisions](#open-decisions) for how work inside a batch is parallelized.
+The batch is a directed acyclic graph; how a session schedules work inside
+it is the session's decision, not the format's.
 
 ## Taking a ticket
 
@@ -340,14 +340,6 @@ add its own lines.
 
 ## Open decisions
 
-- **Parallel batches.** The orchestrating session holds the claim and is the
-  only writer of tickets, the ledger and ticket commits. It sorts the batch
-  into layers of tickets whose dependencies are done, runs one subagent per
-  ticket of a layer in an isolated worktree, and lands each layer before
-  starting the next. Undecided: whether subagents commit in their worktrees or
-  hand diffs to the orchestrator; whether an optional `touches:` hint serializes
-  tickets that edit the same files; how isolated worktrees fit the user's
-  worktree rules.
 - **Ticket table of contents.** Whether tickets carry a `# TOC` section, and
   past what heading count.
 - **`## Stage` sections.** Whether they stay distinct from findings and

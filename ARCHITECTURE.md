@@ -1,0 +1,276 @@
+# Architecture
+
+`skill-tickets` is a Claude Code skill that gives any repository a local
+ticket system for long-running, ordered work. The skill carries the whole
+specification, the scripts and the hooks. A project that uses it carries only
+its tickets and a thin rule.
+
+This document describes the target design. [Open decisions](#open-decisions)
+lists what is not settled.
+
+- [Division of responsibility](#division-of-responsibility)
+- [Skill repository layout](#skill-repository-layout)
+- [Project layout](#project-layout)
+- [Ticket file](#ticket-file)
+- [States](#states)
+- [Ledger](#ledger)
+- [Dependencies and batches](#dependencies-and-batches)
+- [Taking a ticket](#taking-a-ticket)
+- [Storage and commits](#storage-and-commits)
+- [Worktrees](#worktrees)
+- [Versioning](#versioning)
+- [Enforcement](#enforcement)
+- [Open decisions](#open-decisions)
+
+## Division of responsibility
+
+| Lives in the skill | Lives in the project |
+|---|---|
+| The format, states, taking procedure and commit rules | Tickets and the ledger |
+| Scripts that check and change tickets | A thin, generated rule that makes the skill ambient |
+| Hooks that run the checks | Nothing else |
+
+The project holds no copy of the specification, no templates, no
+configuration file and no project-specific addendum. Project facts that
+matter to agents belong in the project's own rules or `AGENTS.md`, or in a
+ticket body. The skill is the single source of truth for how tickets work, so
+every project using it follows the same rules.
+
+## Skill repository layout
+
+```
+SKILL.md          trigger conditions, a short model, pointers to references
+references/       the specification split by topic: format, states, taking
+                  and batches, working, ledger, commits, worktrees
+scripts/tickets   init | lint | take | ledger | new | archive
+templates/        the thin rule that `init` writes
+VERSION           the skill's semantic version
+AGENTS.md         versioning policy and contribution rules
+ARCHITECTURE.md   this document
+```
+
+`SKILL.md` stays small because it is loaded whenever the skill triggers. The
+references are read on demand. When the skill loads, it injects the current
+open ledger and the `lint` findings for the project, so the agent starts from
+the real state.
+
+## Project layout
+
+```
+.claude/rules/tickets.md   thin rule, written once by `init`
+.tickets/
+  TODO.md                  the ledger
+  <slug>.md                one file per ticket
+  archive/                 finished tickets that left the root
+```
+
+## Ticket file
+
+A ticket is one markdown file named by its slug: a plain, descriptive,
+lowercase, hyphenated name. The slug never changes after creation, because the
+ledger, dependency links and artifact links point at it.
+
+Frontmatter fields:
+
+- `title` — one line, always double-quoted, because titles commonly contain
+  `: ` which is a parse error in an unquoted YAML scalar.
+- `state` — see [States](#states).
+- `session` — a Claude Code session id. Absent in `backlog`; the working
+  session in `inprogress`; the last session that worked on the ticket in
+  `blocked` and `done`.
+- `tickets-version` — the skill version that last wrote the file. See
+  [Versioning](#versioning).
+
+The frontmatter is the authority for a ticket's state. The body carries
+context, dependencies, blocks and artifacts:
+
+- an optional `# TOC` section, an optional `# dependencies` section, then an H1
+  equal to the title with free-form prose: what the ticket is for, what counts
+  as finished, and context a later session needs;
+- `## Tasks` — the agent's own checklist;
+- `## Stage N: <name>` — prose on a complex idea that arose during the work,
+  written when the idea exists;
+- `## Blocked` — present exactly while the state is `blocked`; each block is a
+  `###` subsection saying what is needed, from whom, and how to tell it is
+  resolved;
+- `## Artifacts` — links to deliverables, each added as soon as the artifact
+  exists.
+
+## States
+
+| State | Meaning | `session` |
+|---|---|---|
+| `backlog` | Known work that nobody has started. | absent |
+| `inprogress` | A session is working on it now. | the working session |
+| `blocked` | Work cannot continue until something outside the agent's reach is resolved. | the last session that worked on it |
+| `done` | Finished; deliverables are linked. | the last session that worked on it |
+
+Transitions:
+
+- `backlog` → `inprogress`: a session takes the ticket.
+- `inprogress` → `blocked`: the session writes `## Blocked` and stops.
+- `blocked` → `inprogress`: a session takes the ticket once every block is
+  resolved; the taking commit removes the resolved blocks.
+- `inprogress` → `done`: the work is finished.
+- `inprogress` → `backlog`: a session gives the ticket up unfinished. It
+  removes `session` and records in the body what is already done.
+
+`done` is final. Follow-up work is a new ticket.
+
+A ticket is never left `inprogress` when its session ends: the session
+finishes, blocks or releases it first.
+
+## Ledger
+
+`TODO.md` carries the version stamp in its frontmatter and two sections.
+`## Open` lists every ticket that is not done in priority order; the first
+entry is the next ticket to take. `## Done` lists finished tickets, newest
+first. An entry is one line, the slug as link text followed by `·` and the
+ticket's state:
+
+```markdown
+- [store-engine-seam](store-engine-seam.md) · backlog
+```
+
+Position in `## Open` is the order, so reprioritizing is moving a line. A
+ticket that becomes `done` moves to the top of `## Done`. Every state change
+updates the ledger line in the same commit as the ticket file.
+
+## Dependencies and batches
+
+A ticket that depends on other tickets has a `# dependencies` section: one
+bullet per dependency, with a link and a one-or-two-sentence reason. Every
+ticket mentioned in the body is listed there.
+
+A ticket and its unfinished dependencies, transitively, form a batch. The
+dependencies are real prerequisites, so a batch is taken whole and worked in
+one session. Within the batch, each ticket keeps its own lifecycle: finish,
+block or release each one separately, and record any wait on a batch mate in
+the ticket body.
+
+The batch is a directed acyclic graph, so the session can schedule it. See
+[Open decisions](#open-decisions) for how work inside a batch is parallelized.
+
+## Taking a ticket
+
+`scripts/tickets take` implements the procedure:
+
+1. Read the ticket's frontmatter as it is on disk.
+2. Proceed only if the state is `backlog`, or `blocked` with every block
+   resolved. A ticket `inprogress` under another session stays with that
+   session; if that session looks dead, ask the human.
+3. Read the session id from `$CLAUDE_CODE_SESSION_ID`.
+4. Resolve `# dependencies`. A `done` dependency is satisfied. A dependency
+   `inprogress` under another session is waited on. Every other dependency
+   joins the batch, following their own dependencies transitively.
+5. Commit the claim for the whole batch in one commit: each ticket gets
+   `state: inprogress` and the session id, and every ledger line changes. The
+   commit comes before any other work, so the claim is visible to every other
+   session. The commit contains only the paths the script touched.
+6. Work the batch in this session.
+
+An agent asked to pick the next ticket takes the first `backlog` entry of
+`## Open`, batch and all.
+
+## Storage and commits
+
+The skill detects the storage mode from the filesystem:
+
+- **Nested repository** — `.tickets/.git` exists. The directory is its own
+  repository, excluded from the project repository through
+  `.git/info/exclude`. Ticket commits go on the branch checked out there. This
+  suits a project whose repository the user does not administer.
+- **In-project** — `.tickets/` is tracked by the project repository. Ticket
+  commits follow the project's own commit rules, and the skill does not commit
+  on a branch the user's rules protect.
+
+`init` makes the choice once, by creating or not creating the nested
+repository.
+
+One state transition is one commit: the ticket file and its ledger line
+together. The subject is a short imperative naming the ticket by slug, such as
+`take store-engine-seam` or `block store-engine-seam on human review`. Commit
+messages carry no issue-tracker keys and no attribution trailers. Nothing is
+pushed unless the human asks.
+
+## Worktrees
+
+Ticket state is coordination state, so it exists once. A claim is visible to
+every session only if every session reads and writes the same files. Scripts
+therefore locate the shared `.tickets/` from any worktree: first by walking up
+from the working directory, then through `git rev-parse --git-common-dir` to
+the main worktree's `.tickets/`. No symlink, copy or synchronization is
+involved.
+
+All sessions share one working copy and one index, so the script commits by
+pathspec under a lock and never stages other sessions' files.
+
+A worktree created for a ticket is named after the ticket's slug. The name is
+the whole binding; no field stores it.
+
+## Versioning
+
+The skill follows semantic versioning, recorded in the `VERSION` file. A major
+version changes the format in a way that needs migration, a minor version adds
+an optional field or a script command, and a patch version fixes bugs or prose.
+`AGENTS.md` states the policy.
+
+Every markdown file the skill writes — tickets, `TODO.md` and the generated
+rule — carries `tickets-version` in its frontmatter, set to the skill version
+at the time of writing. `lint` compares the stamp's major version with the
+skill's and reports files that need migration.
+
+## Enforcement
+
+Prose rules cover only judgment: what a block says, when a ticket is finished,
+how to split work. Mechanical rules are checked by `scripts/tickets lint`:
+
+- every ticket appears in the ledger exactly once, with the state its
+  frontmatter holds;
+- `## Blocked` exists exactly while the state is `blocked`;
+- `session` is present exactly in the states that require it;
+- every ticket referenced in a body is listed under `# dependencies`;
+- the `# TOC` section exists exactly when the heading threshold requires it;
+- the version stamp is present and its major version matches the skill's.
+
+Hooks:
+
+- `Stop` runs `lint` and warns about `inprogress` tickets owned by the ending
+  session.
+- Skill load injects the open ledger and the `lint` findings.
+
+The generated rule in `.claude/rules/tickets.md` is about ten lines. It makes
+two requirements ambient even when the user does not mention tickets: ticketed
+work is taken, never invented ad hoc, and no ticket is left `inprogress` when a
+session ends. `init` writes it once and never overwrites it, so a project may
+add its own lines.
+
+## Open decisions
+
+- **Parallel batches.** The orchestrating session holds the claim and is the
+  only writer of tickets, the ledger and ticket commits. It sorts the batch
+  into layers of tickets whose dependencies are done, runs one subagent per
+  ticket of a layer in an isolated worktree, and lands each layer before
+  starting the next. Undecided: whether subagents commit in their worktrees or
+  hand diffs to the orchestrator; whether an optional `touches:` hint serializes
+  tickets that edit the same files; how isolated worktrees fit the user's
+  worktree rules.
+- **Dependency representation.** A frontmatter list of slugs would be
+  machine-readable, with the reasons kept in the body.
+- **Ticket table of contents.** Whether the heading threshold earns its diff
+  noise in short files.
+- **`## Stage` sections.** Whether they stay distinct from findings and
+  decisions.
+- **Ledger.** Whether the state suffix is generated from frontmatter, leaving
+  only order as hand-kept data.
+- **Blocked on the human.** Whether waiting for the human gets its own state,
+  so one search lists what needs them.
+- **Dropping work.** A state or transition for tickets that become irrelevant.
+- **Dead sessions.** Timestamps such as when a ticket was taken and last
+  updated, so a stale `inprogress` is detectable.
+- **Archive.** The directory layout and a slug-only link form that survives
+  moving files.
+- **Packaging.** A plain skill, or a plugin that bundles the skill, hooks and
+  script.
+- **In-project storage.** How ticket commits satisfy a rule that forbids
+  commits on the protected branch.

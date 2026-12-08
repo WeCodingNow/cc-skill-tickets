@@ -146,16 +146,17 @@ finishes, blocks or releases it first.
 `TODO.md` carries the version stamp in its frontmatter and two sections.
 `## Open` lists every ticket that is not done in priority order; the first
 entry is the next ticket to take. `## Done` lists finished tickets, newest
-first. An entry is one line, the slug as link text followed by `·` and the
-ticket's state:
+first. An entry is one line, the slug as a link to its file:
 
 ```markdown
-- [store-engine-seam](store-engine-seam.md) · backlog
+- [store-engine-seam](store-engine-seam.md)
 ```
 
 Position in `## Open` is the order, so reprioritizing is moving a line. A
-ticket that becomes `done` moves to the top of `## Done`. Every state change
-updates the ledger line in the same commit as the ticket file.
+ticket that becomes `done` moves to the top of `## Done`. The state lives in
+the ticket file's frontmatter alone; `take` and `done` update the ledger
+line's position in the same commit as the ticket file, and `block` and
+`release` touch only the ticket file.
 
 ## Dependencies and batches
 

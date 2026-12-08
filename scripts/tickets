@@ -266,7 +266,7 @@ def insert_blocked(body, summary, note):
 
 # ---------------------------------------------------------------- ledger
 
-LEDGER_ENTRY = re.compile(r"^- \[([^\]]+)\]\(([^)]+)\)\s*·\s*(\S+)\s*$")
+LEDGER_ENTRY = re.compile(r"^- \[([^\]]+)\]\(([^)]+)\)(?:\s*·\s*\S+)?\s*$")
 
 
 def read_ledger(t):
@@ -289,22 +289,22 @@ def read_ledger(t):
         m = LEDGER_ENTRY.match(line)
         if m:
             (open_e if section == "open" else done_e).append(
-                {"slug": m.group(1), "file": m.group(2), "state": m.group(3)})
+                {"slug": m.group(1), "file": m.group(2)})
         elif line.strip() and section:
             other.append(line)
     return {"open": open_e, "done": done_e}, lines, other
 
 
-def ledger_entry(slug, state):
-    return f"- [{slug}]({slug}.md) · {state}"
+def ledger_entry(slug):
+    return f"- [{slug}]({slug}.md)"
 
 
 def ledger_text(entries):
     body = ["---", f"tickets-version: {skill_version()}", "---", "",
             "# Ledger", "", "## Open", ""]
-    body += [ledger_entry(e["slug"], e["state"]) for e in entries["open"]]
+    body += [ledger_entry(e["slug"]) for e in entries["open"]]
     body += ["", "## Done", ""]
-    body += [ledger_entry(e["slug"], e["state"]) for e in entries["done"]]
+    body += [ledger_entry(e["slug"]) for e in entries["done"]]
     return "\n".join(body).rstrip("\n") + "\n"
 
 
@@ -313,18 +313,6 @@ def write_ledger(t, entries):
         f.write(ledger_text(entries))
 
 
-def sync_ledger(t, slug):
-    """Refresh one ticket's ledger line in place."""
-    fm, _ = load_ticket(t, slug)
-    entries, _, _ = read_ledger(t)
-    for section in ("open", "done"):
-        for e in entries[section]:
-            if e["slug"] == slug:
-                e["state"] = fm["state"]
-                return entries
-    entries["open"].append({"slug": slug, "file": slug + ".md",
-                            "state": fm["state"]})
-    return entries
 
 
 # ---------------------------------------------------------------- session
@@ -403,8 +391,7 @@ def cmd_new(args):
         die(f"ticket already exists: {slug}")
     fm, body = parse_new(t, slug, title, opts.get("--depends"))
     entries, _, _ = read_ledger(t)
-    entries["open"].append({"slug": slug, "file": slug + ".md",
-                            "state": "backlog"})
+    entries["open"].append({"slug": slug, "file": slug + ".md"})
     with Lock(t):
         write_ticket(t, slug, fm, body)
         write_ledger(t, entries)
@@ -501,16 +488,6 @@ def batch(t, slug, sid):
     return order
 
 
-def update_entry(entries, slug, state):
-    for section in ("open", "done"):
-        for e in entries[section]:
-            if e["slug"] == slug:
-                e["state"] = state
-                return entries
-    entries["open"].append({"slug": slug, "file": slug + ".md",
-                            "state": state})
-    return entries
-
 
 def cmd_take(args):
     args, opts = take_args(args, {"--session"})
@@ -521,15 +498,11 @@ def cmd_take(args):
     t = require_tickets()
     order = batch(t, slug, sid)
     with Lock(t):
-        entries, _, _ = read_ledger(t)
         for s in order:
             fm, body = load_ticket(t, s)
             set_state(fm, body, "inprogress", session=sid)
             write_ticket(t, s, fm, body)
-            update_entry(entries, s, "inprogress")
-        write_ledger(t, entries)
-    commit(t, f"take {slug}",
-           [ticket_path(t, s) for s in order] + [os.path.join(t, "TODO.md")])
+    commit(t, f"take {slug}", [ticket_path(t, s) for s in order])
     write_context_rule(t, order)
     if len(order) > 1:
         out(f"took {slug} with batch: {', '.join(s for s in order if s != slug)}")
@@ -582,8 +555,7 @@ def cmd_done(args):
         write_ticket(t, slug, fm, body)
         entries, _, _ = read_ledger(t)
         entries["open"] = [e for e in entries["open"] if e["slug"] != slug]
-        entries["done"].insert(0, {"slug": slug, "file": slug + ".md",
-                                   "state": "done"})
+        entries["done"].insert(0, {"slug": slug, "file": slug + ".md"})
         write_ledger(t, entries)
     commit(t, f"done {slug}", [ticket_path(t, slug),
                                os.path.join(t, "TODO.md")])
@@ -601,10 +573,7 @@ def cmd_block(args):
     body = insert_blocked(body, summary, opts.get("--note"))
     with Lock(t):
         write_ticket(t, slug, fm, body)
-        entries = sync_ledger(t, slug)
-        write_ledger(t, entries)
-    commit(t, f"block {slug} on {summary}",
-           [ticket_path(t, slug), os.path.join(t, "TODO.md")])
+    commit(t, f"block {slug} on {summary}", [ticket_path(t, slug)])
 
 
 def cmd_release(args):
@@ -617,10 +586,7 @@ def cmd_release(args):
     set_state(fm, body, "backlog", drop_session=True)
     with Lock(t):
         write_ticket(t, slug, fm, body)
-        entries = sync_ledger(t, slug)
-        write_ledger(t, entries)
-    commit(t, f"release {slug}", [ticket_path(t, slug),
-                                  os.path.join(t, "TODO.md")])
+    commit(t, f"release {slug}", [ticket_path(t, slug)])
     out(f"released {slug} to backlog; record in its body what is already "
         f"done")
 
@@ -746,9 +712,6 @@ def cmd_lint(args):
         seen_slugs.append(e["slug"])
         if e["slug"] not in slugs:
             bad(f"TODO.md: entry {e['slug']} has no ticket file")
-        elif e["slug"] in fms and e["state"] != fms[e["slug"]][0]["state"]:
-            bad(f"TODO.md: {e['slug']} listed as {e['state']}, frontmatter "
-                f"says {fms[e['slug']][0]['state']}")
     for slug in slugs:
         if slug not in seen_slugs:
             bad(f"TODO.md: {slug} is missing from the ledger")
@@ -780,14 +743,8 @@ def cmd_ledger(args):
                    if n.endswith(".md") and n != "TODO.md")
     known = {e["slug"] for e in entries["open"] + entries["done"]}
     for slug in names:
-        if slug in known:
-            fm, _ = load_ticket(t, slug)
-            for e in entries["open"] + entries["done"]:
-                if e["slug"] == slug:
-                    e["state"] = fm["state"]
-        else:
-            entries["open"].append({"slug": slug, "file": slug + ".md",
-                                    "state": "backlog"})
+        if slug not in known:
+            entries["open"].append({"slug": slug, "file": slug + ".md"})
             out(f"ledger: appended missing ticket {slug}")
     dropped = []
     for section in ("open", "done"):

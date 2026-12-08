@@ -1,0 +1,928 @@
+#!/usr/bin/env python3
+"""tickets — local ticket system for long-running, ordered work.
+
+One markdown file per ticket under .tickets/, TODO.md as the ordered ledger.
+Every mechanical step (state changes, ledger, claim commits) goes through
+this script; agents edit ticket bodies for prose only.
+"""
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+
+PROG = "tickets"
+STATES = ("backlog", "inprogress", "blocked", "done")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+PROTECTED_BRANCHES = ("main", "master")
+
+
+def die(msg, code=1):
+    print(f"{PROG}: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def out(msg):
+    print(msg)
+
+
+# ---------------------------------------------------------------- paths
+
+def skill_dir():
+    return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def skill_version():
+    with open(os.path.join(skill_dir(), "VERSION")) as f:
+        return f.read().strip()
+
+
+def template(name):
+    with open(os.path.join(skill_dir(), "templates", name)) as f:
+        return f.read()
+
+
+def run(args, cwd=None):
+    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        die(f"`{' '.join(args)}` failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def try_run(args, cwd=None):
+    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def find_tickets_dir():
+    """Locate the working .tickets/.
+
+    Nested storage: .tickets/ is untracked, so it exists only in the main
+    checkout; the search walks up from the cwd and then follows the git
+    common dir to it. In-project storage: ticket state rides the branch, so
+    the current worktree's checkout is the state; the walk-up finds it.
+    """
+    d = os.getcwd()
+    while True:
+        c = os.path.join(d, ".tickets")
+        if os.path.isdir(c):
+            return os.path.realpath(c)
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    _, common = try_run(["git", "rev-parse", "--git-common-dir"])
+    if common:
+        c = os.path.join(os.path.dirname(os.path.abspath(common)), ".tickets")
+        if os.path.isdir(c):
+            return os.path.realpath(c)
+    return None
+
+
+def require_tickets():
+    t = find_tickets_dir()
+    if t is None:
+        die("no .tickets/ found; run `tickets init` first")
+    return t
+
+
+def ticket_path(t, slug):
+    return os.path.join(t, slug + ".md")
+
+
+def find_ticket(t, slug):
+    """Path of a ticket file, in the root or the archive; None if absent."""
+    p = ticket_path(t, slug)
+    if os.path.exists(p):
+        return p
+    a = os.path.join(t, "archive", slug + ".md")
+    return a if os.path.exists(a) else None
+
+
+def is_nested(t):
+    return os.path.exists(os.path.join(t, ".git"))
+
+
+def project_root(t):
+    """The repository root that should hold ticket commits."""
+    if is_nested(t):
+        return t
+    code, root = try_run(["git", "-C", t, "rev-parse", "--show-toplevel"])
+    if code != 0:
+        die(f".tickets/ is not inside a git repository and is not a "
+            f"repository itself; cannot commit")
+    return os.path.realpath(root)
+
+
+def current_branch(root):
+    code, branch = try_run(["git", "-C", root, "branch", "--show-current"])
+    return branch if code == 0 and branch else None
+
+
+# ---------------------------------------------------------------- commit
+
+class Lock:
+    """Serialize ticket mutations: all sessions share one working copy."""
+
+    def __init__(self, t):
+        self.path = os.path.join(t, ".lock")
+
+    def __enter__(self):
+        self.f = open(self.path, "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def commit(t, message, paths):
+    """Commit exactly the given paths, under the lock. A no-op when the
+    paths match HEAD already."""
+    root = project_root(t)
+    with Lock(t):
+        if is_nested(t):
+            repo = t
+            run(["git", "-C", t, "add", "-A"])
+        else:
+            branch = current_branch(root)
+            if branch in PROTECTED_BRANCHES:
+                die(f"the project repository is on the protected branch "
+                    f"`{branch}`; the human's rules forbid commits there. "
+                    f"Ask the human where ticket commits should go.")
+            repo = root
+            rels = [os.path.relpath(p, root) for p in paths]
+            run(["git", "-C", root, "add", "--"] + rels)
+        code, _ = try_run(["git", "-C", repo, "diff", "--cached", "--quiet"])
+        if code == 0:
+            out(f"no changes to commit for: {message}")
+            return
+        run(["git", "-C", repo, "commit", "-m", message])
+    out(f"committed: {message}")
+
+
+# ------------------------------------------------------------ frontmatter
+
+def parse_ticket(path):
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        die(f"cannot read {path}: {e}")
+    if not lines or lines[0].strip() != "---":
+        die(f"{path}: missing frontmatter")
+    try:
+        end = lines[1:].index("---") + 1
+    except ValueError:
+        die(f"{path}: unterminated frontmatter")
+    fm, i = {}, 1
+    while i < end:
+        m = re.match(r"^([\w-]+):\s*(.*)$", lines[i])
+        if not m:
+            i += 1
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if val == "":
+            items = []
+            while i + 1 < end and re.match(r"^\s*-\s+", lines[i + 1]):
+                i += 1
+                items.append(re.sub(r"^\s*-\s+", "", lines[i]).strip())
+            fm[key] = items
+        elif val.startswith("[") and val.endswith("]"):
+            fm[key] = [x.strip().strip("\"'") for x in val[1:-1].split(",")
+                       if x.strip()]
+        else:
+            if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                val = val[1:-1]
+            fm[key] = val
+        i += 1
+    return fm, lines[end + 1:]
+
+
+def render_ticket(fm, body):
+    body = list(body)
+    while body and not body[0].strip():
+        body.pop(0)
+    out_lines = ["---",
+                 f'title: "{fm["title"]}"',
+                 f"state: {fm['state']}"]
+    if fm.get("session"):
+        out_lines.append(f"session: {fm['session']}")
+    if fm.get("depends"):
+        out_lines.append("depends: [" + ", ".join(fm["depends"]) + "]")
+    out_lines += [f"tickets-version: {fm.get('tickets-version', skill_version())}",
+                  "---", ""]
+    return "\n".join(out_lines + body).rstrip("\n") + "\n"
+
+
+def write_ticket(t, slug, fm, body):
+    fm["tickets-version"] = skill_version()
+    with open(ticket_path(t, slug), "w") as f:
+        f.write(render_ticket(fm, body))
+
+
+def load_ticket(t, slug):
+    p = ticket_path(t, slug)
+    if not os.path.exists(p):
+        die(f"no such ticket: {slug}")
+    fm, body = parse_ticket(p)
+    if fm.get("state") not in STATES:
+        die(f"{slug}: bad state {fm.get('state')!r}")
+    return fm, body
+
+
+def blocked_sections(body):
+    """Count ### subsections under ## Blocked."""
+    in_sec, n = False, 0
+    for line in body:
+        if line.startswith("## "):
+            in_sec = line.strip() == "## Blocked"
+        elif in_sec and line.startswith("### "):
+            n += 1
+    return n
+
+
+def set_state(fm, body, state, session=None, drop_session=False):
+    fm["state"] = state
+    if drop_session:
+        fm.pop("session", None)
+    elif session:
+        fm["session"] = session
+    return fm, body
+
+
+def insert_blocked(body, summary, note):
+    sec = ["## Blocked", "", f"### {summary}", "",
+           note or "Describe what is needed, from whom, and how to tell it "
+                   "is resolved.", ""]
+    for i, line in enumerate(body):
+        if line.startswith("## Artifacts"):
+            return body[:i] + sec + body[i:]
+    padded = body + ([""] if body and body[-1].strip() else [])
+    return padded + sec
+
+
+# ---------------------------------------------------------------- ledger
+
+LEDGER_ENTRY = re.compile(r"^- \[([^\]]+)\]\(([^)]+)\)\s*·\s*(\S+)\s*$")
+
+
+def read_ledger(t):
+    path = os.path.join(t, "TODO.md")
+    if not os.path.exists(path):
+        die(f"{path} is missing; the ticket state may live on another "
+            f"branch (in-project storage) — run tickets from the checkout "
+            f"that has it, or re-init")
+    with open(path) as f:
+        lines = f.read().splitlines()
+    section = None
+    open_e, done_e, other = [], [], []
+    for line in lines:
+        if line.strip() == "## Open":
+            section = "open"
+            continue
+        if line.strip() == "## Done":
+            section = "done"
+            continue
+        m = LEDGER_ENTRY.match(line)
+        if m:
+            (open_e if section == "open" else done_e).append(
+                {"slug": m.group(1), "file": m.group(2), "state": m.group(3)})
+        elif line.strip() and section:
+            other.append(line)
+    return {"open": open_e, "done": done_e}, lines, other
+
+
+def ledger_entry(slug, state):
+    return f"- [{slug}]({slug}.md) · {state}"
+
+
+def ledger_text(entries):
+    body = ["---", f"tickets-version: {skill_version()}", "---", "",
+            "# Ledger", "", "## Open", ""]
+    body += [ledger_entry(e["slug"], e["state"]) for e in entries["open"]]
+    body += ["", "## Done", ""]
+    body += [ledger_entry(e["slug"], e["state"]) for e in entries["done"]]
+    return "\n".join(body).rstrip("\n") + "\n"
+
+
+def write_ledger(t, entries):
+    with open(os.path.join(t, "TODO.md"), "w") as f:
+        f.write(ledger_text(entries))
+
+
+def sync_ledger(t, slug):
+    """Refresh one ticket's ledger line in place."""
+    fm, _ = load_ticket(t, slug)
+    entries, _, _ = read_ledger(t)
+    for section in ("open", "done"):
+        for e in entries[section]:
+            if e["slug"] == slug:
+                e["state"] = fm["state"]
+                return entries
+    entries["open"].append({"slug": slug, "file": slug + ".md",
+                            "state": fm["state"]})
+    return entries
+
+
+# ---------------------------------------------------------------- session
+
+def my_session(args_session):
+    sid = args_session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        die("no session id: pass --session or set $CLAUDE_CODE_SESSION_ID")
+    return sid
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_init(args):
+    nested = "--nested" in args
+    inproj = "--in-project" in args
+    if nested == inproj:
+        die("init needs exactly one of --nested / --in-project")
+    root = os.getcwd()
+    t = os.path.join(root, ".tickets")
+    if os.path.exists(t):
+        die(f"{t} already exists; there is no re-init")
+    os.mkdir(t)
+    v = skill_version()
+    with open(os.path.join(t, "TODO.md"), "w") as f:
+        f.write(template("todo.md").replace("{{version}}", v))
+    rules_dir = os.path.join(root, ".claude", "rules")
+    os.makedirs(rules_dir, exist_ok=True)
+    rule = os.path.join(rules_dir, "tickets.md")
+    if os.path.exists(rule):
+        die(f"{rule} already exists; refusing to overwrite")
+    with open(rule, "w") as f:
+        f.write(template("rule.md").replace("{{version}}", v))
+    lockf = os.path.join(t, ".lock")
+    open(lockf, "a").close()
+    if nested:
+        run(["git", "init", "-q"], cwd=t)
+        with open(os.path.join(t, ".git", "info", "exclude"), "a") as f:
+            f.write(".lock\n")
+        exclude_parent(root, ".tickets")
+        commit(t, "init tickets", [os.path.join(t, "TODO.md")])
+    else:
+        exclude_parent(root, ".tickets/.lock")
+        exclude_parent(root, ".claude/rules/ticket.md")
+        branch = current_branch(root)
+        if branch in PROTECTED_BRANCHES:
+            out(f"wrote .tickets/ and the rule; no commit made because the "
+                f"project repository is on the protected branch `{branch}`")
+        else:
+            commit(t, "init tickets", [os.path.join(t, "TODO.md")])
+    out("initialized: .tickets/TODO.md, .claude/rules/tickets.md")
+
+
+def exclude_parent(root, pattern):
+    info = os.path.join(root, ".git", "info")
+    if not os.path.isdir(info):
+        return
+    path = os.path.join(info, "exclude")
+    with open(path) as f:
+        existing = f.read()
+    if pattern in existing.splitlines():
+        return
+    with open(path, "a") as f:
+        f.write(pattern + "\n")
+
+
+def cmd_new(args):
+    args, opts = take_args(args, {"--depends"})
+    if len(args) < 2:
+        die("usage: tickets new <slug> \"<title>\" [--depends a,b]")
+    slug, title = args[0], " ".join(args[1:])
+    if not SLUG_RE.match(slug):
+        die(f"bad slug {slug!r}: lowercase letters, digits, hyphens")
+    t = require_tickets()
+    if os.path.exists(ticket_path(t, slug)):
+        die(f"ticket already exists: {slug}")
+    fm, body = parse_new(t, slug, title, opts.get("--depends"))
+    entries, _, _ = read_ledger(t)
+    entries["open"].append({"slug": slug, "file": slug + ".md",
+                            "state": "backlog"})
+    with Lock(t):
+        write_ticket(t, slug, fm, body)
+        write_ledger(t, entries)
+    commit(t, f"new {slug}", [ticket_path(t, slug),
+                              os.path.join(t, "TODO.md")])
+    out(f"created {slug} in backlog (appended to the end of Open; move the "
+        f"line to repriorize)")
+
+
+def parse_new(t, slug, title, depends):
+    v = skill_version()
+    fm = {"title": title, "state": "backlog", "tickets-version": v}
+    body = ["", f"# {title}", "",
+            "What the ticket is for and what counts as finished.", ""]
+    if depends:
+        deps = [d.strip() for d in depends.split(",") if d.strip()]
+        for d in deps:
+            if not os.path.exists(ticket_path(t, d)):
+                die(f"--depends names a missing ticket: {d}")
+        fm["depends"] = deps
+        body += ["# Dependencies", ""]
+        body += [f"- [{d}]({d}.md) — (say why this ticket needs that one)"
+                 for d in deps]
+        body += [""]
+    return fm, body
+
+
+def take_args(args, flags):
+    """Split leading flags with values from positional args.
+
+    Flags: --flag value, --flag=value.
+    """
+    pos, opts = [], {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if "=" in a and a.startswith("--"):
+            k, v = a.split("=", 1)
+            opts[k] = v
+        elif a in flags:
+            i += 1
+            if i >= len(args):
+                die(f"{a} needs a value")
+            opts[a] = args[i]
+        else:
+            pos.append(a)
+        i += 1
+    return pos, opts
+
+
+def batch(t, slug, sid):
+    """Collect the ticket and its unfinished dependencies, transitively."""
+    seen, order, waits, chain = set(), [], [], [slug]
+
+    def visit(s):
+        if s in seen:
+            return
+        seen.add(s)
+        fm, body = load_ticket(t, s)
+        st = fm["state"]
+        if st == "done":
+            return
+        if st == "inprogress":
+            if fm.get("session") == sid:
+                return
+            waits.append((s, fm.get("session")))
+            return
+        if st == "blocked" and blocked_sections(body):
+            die(f"cannot take {slug}: {s} is blocked with unresolved "
+                f"blocks; resolve them first (remove their sections from "
+                f"the body), or wait")
+        order.append(s)
+        chain.append(s)
+        for d in fm.get("depends", []):
+            dp = find_ticket(t, d)
+            if dp is None:
+                die(f"{s} depends on a missing ticket: {d}")
+            if "/archive/" in dp:
+                continue  # an archived ticket is done
+            visit(d)
+        chain.pop()
+
+    visit(slug)
+    if waits:
+        w = ", ".join(f"{s} (session {sess or '?'})" for s, sess in waits)
+        die(f"cannot take {slug}: unfinished dependencies held by other "
+            f"sessions — {w}; wait for them or ask the human if they look "
+            f"dead")
+    if not order:
+        fm, _ = load_ticket(t, slug)
+        if fm["state"] == "done":
+            die(f"{slug} is done; follow-up work becomes a new ticket")
+        die(f"{slug} is already inprogress under this session")
+    return order
+
+
+def update_entry(entries, slug, state):
+    for section in ("open", "done"):
+        for e in entries[section]:
+            if e["slug"] == slug:
+                e["state"] = state
+                return entries
+    entries["open"].append({"slug": slug, "file": slug + ".md",
+                            "state": state})
+    return entries
+
+
+def cmd_take(args):
+    args, opts = take_args(args, {"--session"})
+    if len(args) != 1:
+        die("usage: tickets take <slug> [--session ID]")
+    slug = args[0]
+    sid = my_session(opts.get("--session"))
+    t = require_tickets()
+    order = batch(t, slug, sid)
+    with Lock(t):
+        entries, _, _ = read_ledger(t)
+        for s in order:
+            fm, body = load_ticket(t, s)
+            set_state(fm, body, "inprogress", session=sid)
+            write_ticket(t, s, fm, body)
+            update_entry(entries, s, "inprogress")
+        write_ledger(t, entries)
+    commit(t, f"take {slug}",
+           [ticket_path(t, s) for s in order] + [os.path.join(t, "TODO.md")])
+    write_context_rule(t, order)
+    if len(order) > 1:
+        out(f"took {slug} with batch: {', '.join(s for s in order if s != slug)}")
+    else:
+        out(f"took {slug}")
+
+
+def write_context_rule(t, order):
+    """Bind the current worktree to the batch via .claude/rules/ticket.md."""
+    root = os.getcwd()
+    if is_nested(t) and os.path.realpath(root) == os.path.dirname(t):
+        root = os.path.dirname(t)  # the main checkout of a nested project
+    else:
+        code, r = try_run(["git", "rev-parse", "--show-toplevel"])
+        if code != 0:
+            return
+        root = os.path.realpath(r)
+    dir_ = os.path.join(root, ".claude", "rules")
+    os.makedirs(dir_, exist_ok=True)
+    lines = []
+    for s in order:
+        fm, _ = load_ticket(t, s)
+        lines.append(f"- {s} — {fm['title']} ({fm['state']})")
+    plural = "" if len(order) == 1 else "s"
+    text = (template("ticket-context.md")
+            .replace("{{plural}}", plural)
+            .replace("{{entries}}", "\n".join(lines)))
+    with open(os.path.join(dir_, "ticket.md"), "w") as f:
+        f.write(text)
+
+
+def finish_target(t, slug, sid):
+    fm, body = load_ticket(t, slug)
+    if fm["state"] != "inprogress":
+        die(f"{slug} is {fm['state']}, not inprogress")
+    if fm.get("session") != sid:
+        die(f"{slug} is claimed by session {fm.get('session')}, not yours")
+    return fm, body
+
+
+def cmd_done(args):
+    args, opts = take_args(args, {"--session"})
+    if len(args) != 1:
+        die("usage: tickets done <slug> [--session ID]")
+    slug, sid = args[0], my_session(opts.get("--session"))
+    t = require_tickets()
+    fm, body = finish_target(t, slug, sid)
+    set_state(fm, body, "done")
+    with Lock(t):
+        write_ticket(t, slug, fm, body)
+        entries, _, _ = read_ledger(t)
+        entries["open"] = [e for e in entries["open"] if e["slug"] != slug]
+        entries["done"].insert(0, {"slug": slug, "file": slug + ".md",
+                                   "state": "done"})
+        write_ledger(t, entries)
+    commit(t, f"done {slug}", [ticket_path(t, slug),
+                               os.path.join(t, "TODO.md")])
+
+
+def cmd_block(args):
+    args, opts = take_args(args, {"--session", "--note"})
+    if len(args) < 2:
+        die("usage: tickets block <slug> \"<summary>\" [--note \"...\"]")
+    slug, summary = args[0], " ".join(args[1:])
+    sid = my_session(opts.get("--session"))
+    t = require_tickets()
+    fm, body = finish_target(t, slug, sid)
+    set_state(fm, body, "blocked")
+    body = insert_blocked(body, summary, opts.get("--note"))
+    with Lock(t):
+        write_ticket(t, slug, fm, body)
+        entries = sync_ledger(t, slug)
+        write_ledger(t, entries)
+    commit(t, f"block {slug} on {summary}",
+           [ticket_path(t, slug), os.path.join(t, "TODO.md")])
+
+
+def cmd_release(args):
+    args, opts = take_args(args, {"--session"})
+    if len(args) != 1:
+        die("usage: tickets release <slug> [--session ID]")
+    slug, sid = args[0], my_session(opts.get("--session"))
+    t = require_tickets()
+    fm, body = finish_target(t, slug, sid)
+    set_state(fm, body, "backlog", drop_session=True)
+    with Lock(t):
+        write_ticket(t, slug, fm, body)
+        entries = sync_ledger(t, slug)
+        write_ledger(t, entries)
+    commit(t, f"release {slug}", [ticket_path(t, slug),
+                                  os.path.join(t, "TODO.md")])
+    out(f"released {slug} to backlog; record in its body what is already "
+        f"done")
+
+
+def cmd_archive(args):
+    if len(args) != 1:
+        die("usage: tickets archive <slug>")
+    slug = args[0]
+    t = require_tickets()
+    fm, _ = load_ticket(t, slug)
+    if fm["state"] != "done":
+        die(f"{slug} is {fm['state']}; only done tickets are archived")
+    arch = os.path.join(t, "archive")
+    os.makedirs(arch, exist_ok=True)
+    src, dst = ticket_path(t, slug), os.path.join(arch, slug + ".md")
+    with Lock(t):
+        with open(src) as f:
+            text = f.read()
+        with open(dst, "w") as f:
+            f.write(text)
+        os.remove(src)
+        fix_links(t, slug)
+        entries, _, _ = read_ledger(t)
+        entries["done"] = [e for e in entries["done"] if e["slug"] != slug]
+        write_ledger(t, entries)
+    commit(t, f"archive {slug}", [dst, src, os.path.join(t, "TODO.md")])
+    out(f"archived {slug} to archive/{slug}.md; removed it from the ledger")
+
+
+def fix_links(t, slug):
+    """Point root tickets' links at the archived file."""
+    old, new = f"]({slug}.md)", f"](archive/{slug}.md)"
+    for name in os.listdir(t):
+        if not name.endswith(".md"):
+            continue
+        p = os.path.join(t, name)
+        with open(p) as f:
+            text = f.read()
+        if old in text:
+            with open(p, "w") as f:
+                f.write(text.replace(old, new))
+
+
+# ------------------------------------------------------------------ lint
+
+def cmd_lint(args):
+    t = require_tickets()
+    v = skill_version()
+    major = v.split(".")[0]
+    problems = []
+
+    def bad(msg):
+        problems.append(msg)
+
+    names = sorted(n for n in os.listdir(t)
+                   if n.endswith(".md") and n != "TODO.md")
+    slugs = {n[:-3] for n in names}
+    fms = {}
+    for name in names:
+        slug = name[:-3]
+        p = os.path.join(t, name)
+        try:
+            fm, body = parse_ticket(p)
+        except SystemExit:
+            bad(f"{slug}: unreadable frontmatter")
+            continue
+        fms[slug] = (fm, body)
+        if fm.get("state") not in STATES:
+            bad(f"{slug}: bad state {fm.get('state')!r}")
+            continue
+        st = fm["state"]
+        sess = fm.get("session")
+        if st == "backlog" and sess:
+            bad(f"{slug}: backlog carries no session")
+        if st in ("inprogress", "blocked", "done") and not sess:
+            bad(f"{slug}: {st} requires a session")
+        if st == "blocked" and blocked_sections(body) == 0:
+            bad(f"{slug}: blocked but the body has no ## Blocked section")
+        if st != "blocked" and blocked_sections(body):
+            bad(f"{slug}: carries a ## Blocked section while {st}")
+        if fm.get("title") != title_of(body):
+            bad(f"{slug}: the H1 does not equal the title")
+        ver = fm.get("tickets-version")
+        if not ver:
+            bad(f"{slug}: no tickets-version stamp")
+        elif ver.split(".")[0] != major:
+            bad(f"{slug}: stamped {ver}, skill is {v}; migration needed")
+        for d in fm.get("depends", []):
+            if find_ticket(t, d) is None:
+                bad(f"{slug}: depends on a missing ticket: {d}")
+            if d == slug:
+                bad(f"{slug}: depends on itself")
+
+    def visit(slug, stack):
+        if slug in stack:
+            bad("dependency cycle: " + " -> ".join(stack + [slug]))
+            return
+        if slug in visited:
+            return
+        visited.add(slug)
+        fm = fms.get(slug, ({}, []))[0]
+        for d in fm.get("depends", []):
+            if d in slugs:
+                visit(d, stack + [slug])
+
+    visited = set()
+    for slug in slugs:
+        visit(slug, [])
+
+    todo = os.path.join(t, "TODO.md")
+    with open(todo) as f:
+        todo_text = f.read()
+    m = re.search(r"^tickets-version:\s*(\S+)", todo_text, re.M)
+    if not m:
+        bad("TODO.md: no tickets-version stamp")
+    elif m.group(1).split(".")[0] != major:
+        bad(f"TODO.md: stamped {m.group(1)}, skill is {v}; migration needed")
+    entries, lines, stray = read_ledger(t)
+    if stray:
+        bad(f"TODO.md: stray content outside the two sections: {stray}")
+    seen_slugs = []
+    for e in entries["open"] + entries["done"]:
+        seen_slugs.append(e["slug"])
+        if e["slug"] not in slugs:
+            bad(f"TODO.md: entry {e['slug']} has no ticket file")
+        elif e["slug"] in fms and e["state"] != fms[e["slug"]][0]["state"]:
+            bad(f"TODO.md: {e['slug']} listed as {e['state']}, frontmatter "
+                f"says {fms[e['slug']][0]['state']}")
+    for slug in slugs:
+        if slug not in seen_slugs:
+            bad(f"TODO.md: {slug} is missing from the ledger")
+    if len(seen_slugs) != len(set(seen_slugs)):
+        bad("TODO.md: a ticket appears more than once")
+    if "## Open" not in todo_text or "## Done" not in todo_text:
+        bad("TODO.md: missing the ## Open or ## Done section")
+
+    if problems:
+        for p in problems:
+            print(p)
+        sys.exit(1)
+    out("lint: clean")
+
+
+def title_of(body):
+    for line in body:
+        if line.startswith("# "):
+            return line[2:].strip()
+    return None
+
+
+# -------------------------------------------------------------- ledger
+
+def cmd_ledger(args):
+    t = require_tickets()
+    entries, _, _ = read_ledger(t)
+    names = sorted(n[:-3] for n in os.listdir(t)
+                   if n.endswith(".md") and n != "TODO.md")
+    known = {e["slug"] for e in entries["open"] + entries["done"]}
+    for slug in names:
+        if slug in known:
+            fm, _ = load_ticket(t, slug)
+            for e in entries["open"] + entries["done"]:
+                if e["slug"] == slug:
+                    e["state"] = fm["state"]
+        else:
+            entries["open"].append({"slug": slug, "file": slug + ".md",
+                                    "state": "backlog"})
+            out(f"ledger: appended missing ticket {slug}")
+    dropped = []
+    for section in ("open", "done"):
+        keep = []
+        for e in entries[section]:
+            if os.path.exists(ticket_path(t, e["slug"])):
+                keep.append(e)
+            else:
+                dropped.append(e["slug"])
+        entries[section] = keep
+    if dropped:
+        out(f"ledger: dropped entries with no ticket file: "
+            f"{', '.join(dropped)}")
+    with Lock(t):
+        todo = os.path.join(t, "TODO.md")
+        with open(todo) as f:
+            old = f.read()
+        new = ledger_text(entries)
+        if old == new:
+            out("ledger: already in sync")
+            return
+        with open(todo, "w") as f:
+            f.write(new)
+    commit(t, "regenerate ledger", [os.path.join(t, "TODO.md")])
+
+
+# --------------------------------------------------------------- where
+
+def cmd_where(args):
+    if len(args) != 1:
+        die("usage: tickets where <slug>")
+    slug = args[0]
+    t = require_tickets()
+    if is_nested(t):
+        root = os.path.dirname(t)
+    else:
+        code, root = try_run(["git", "-C", t, "rev-parse", "--show-toplevel"])
+        if code != 0:
+            die("cannot locate the project repository")
+        root = os.path.realpath(root)
+    listing = run(["git", "-C", root, "worktree", "list", "--porcelain"])
+    found = False
+    for line in listing.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        wt = line[len("worktree "):]
+        p = os.path.join(wt, ".claude", "rules", "ticket.md")
+        if not os.path.exists(p):
+            continue
+        with open(p) as f:
+            text = f.read()
+        if re.search(rf"^- {re.escape(slug)}\b", text, re.M):
+            print(wt)
+            found = True
+    if not found:
+        fm, _ = load_ticket(t, slug)
+        if fm["state"] == "inprogress":
+            out(f"no worktree binds {slug}; it is claimed by session "
+                f"{fm.get('session')}")
+        else:
+            out(f"{slug} is {fm['state']}; no worktree binds it")
+        sys.exit(1)
+
+
+# ----------------------------------------------------------- stop-check
+
+def cmd_stop_check(args):
+    """Stop hook: warn when this session would leave tickets inprogress."""
+    try:
+        data = json.load(sys.stdin) if not sys.stdin.isatty() else {}
+    except Exception:
+        data = {}
+    sid = data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        sys.exit(0)
+    t = find_tickets_dir()
+    if t is None:
+        sys.exit(0)
+    mine = []
+    for name in os.listdir(t):
+        if not name.endswith(".md") or name == "TODO.md":
+            continue
+        try:
+            fm, _ = parse_ticket(os.path.join(t, name))
+        except SystemExit:
+            continue
+        if fm.get("state") == "inprogress" and fm.get("session") == sid:
+            mine.append(name[:-3])
+    if not mine:
+        sys.exit(0)
+    print(f"{PROG}: session ends with tickets still inprogress: "
+          f"{', '.join(mine)}. Finish, block or release each one first "
+          f"(the Stop hook blocks until then).", file=sys.stderr)
+    sys.exit(2)
+
+
+# ---------------------------------------------------------------- main
+
+USAGE = """usage: tickets <command> [args]
+
+commands:
+  init --nested|--in-project   create .tickets/, TODO.md and the thin rule
+  new <slug> "<title>" [--depends a,b]
+                               create a backlog ticket
+  take <slug> [--session ID]   claim the ticket and its dependency batch
+  done <slug> [--session ID]   finish the ticket
+  block <slug> "<summary>" [--note "..."]
+                               block the ticket
+  release <slug> [--session ID]
+                               give the ticket back to backlog
+  archive <slug>               move a done ticket to archive/
+  lint                         check the mechanical invariants
+  ledger                       regenerate TODO.md from the frontmatter
+  where <slug>                 find the worktree working the ticket
+  version                      print the skill version
+  stop-check                   Stop hook entry point; reads hook JSON
+"""
+
+
+def main():
+    if len(sys.argv) < 2:
+        out(USAGE)
+        sys.exit(0)
+    cmd, args = sys.argv[1], sys.argv[2:]
+    table = {
+        "init": cmd_init, "new": cmd_new, "take": cmd_take, "done": cmd_done,
+        "block": cmd_block, "release": cmd_release, "archive": cmd_archive,
+        "lint": cmd_lint, "ledger": cmd_ledger, "where": cmd_where,
+        "version": lambda a: out(skill_version()),
+        "stop-check": cmd_stop_check,
+    }
+    if cmd not in table:
+        die(f"unknown command {cmd!r}\n{USAGE}", code=2)
+    table[cmd](args)
+
+
+if __name__ == "__main__":
+    main()

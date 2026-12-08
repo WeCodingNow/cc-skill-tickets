@@ -45,8 +45,13 @@ every project using it follows the same rules.
 SKILL.md          trigger conditions, a short model, pointers to references
 references/       the specification split by topic: format, states, taking
                   and batches, working, ledger, commits, worktrees
-scripts/tickets   init | lint | take | ledger | new | archive
-templates/        the thin rule that `init` writes
+scripts/tickets   the CLI; see references/commands.md
+scripts/tickets-stop.sh
+                  the Stop hook wrapper
+templates/        files the script renders: rule.md, ticket.md, todo.md,
+                  ticket-context.md
+references/commands.md
+                  the CLI reference
 VERSION           the skill's semantic version
 AGENTS.md         versioning policy and contribution rules
 ARCHITECTURE.md   this document
@@ -92,6 +97,8 @@ Frontmatter fields:
 - `session` — a Claude Code session id. Absent in `backlog`; the working
   session in `inprogress`; the last session that worked on the ticket in
   `blocked` and `done`.
+- `depends` — the slugs of the tickets this one depends on; see
+  [Dependencies and batches](#dependencies-and-batches).
 - `tickets-version` — the skill version that last wrote the file. See
   [Versioning](#versioning).
 
@@ -152,9 +159,10 @@ updates the ledger line in the same commit as the ticket file.
 
 ## Dependencies and batches
 
-A ticket that depends on other tickets has a `# dependencies` section: one
-bullet per dependency, with a link and a one-or-two-sentence reason. Every
-ticket mentioned in the body is listed there.
+A ticket that depends on other tickets carries them in the `depends`
+frontmatter list, which the scripts read. The body keeps a `# dependencies`
+section for the human: one bullet per dependency, with a link and a
+one-or-two-sentence reason why *this* ticket needs *that* one.
 
 A ticket and its unfinished dependencies, transitively, form a batch. The
 dependencies are real prerequisites, so a batch is taken whole and worked in
@@ -212,10 +220,12 @@ The skill detects the storage mode from the filesystem:
 - **Nested repository** — `.tickets/.git` exists. The directory is its own
   repository, excluded from the project repository through
   `.git/info/exclude`. Ticket commits go on the branch checked out there. This
-  suits a project whose repository the user does not administer.
+  suits a project whose repository the user does not administer, and it keeps
+  ticket state shared across all of the project's worktrees.
 - **In-project** — `.tickets/` is tracked by the project repository. Ticket
   commits follow the project's own commit rules, and the skill does not commit
-  on a branch the user's rules protect.
+  on a branch the user's rules protect. Ticket state rides the branch; see
+  [Worktrees](#worktrees).
 
 `init` makes the choice once, by creating or not creating the nested
 repository.
@@ -250,15 +260,24 @@ commit, so the log covers the whole life from creation to the archive move.
 
 ## Worktrees
 
-Ticket state is coordination state, so it exists once. A claim is visible to
-every session only if every session reads and writes the same files. Scripts
-therefore locate the shared `.tickets/` from any worktree: first by walking up
-from the working directory, then through `git rev-parse --git-common-dir` to
-the main worktree's `.tickets/`. No symlink, copy or synchronization is
-involved.
+Ticket state is coordination state, and the two storage modes share it
+differently:
 
-All sessions share one working copy and one index, so the script commits by
-pathspec under a lock and never stages other sessions' files.
+- **Nested repository** — `.tickets/` is untracked by the project, so it
+  exists only in the main checkout. Scripts locate it from any worktree by
+  walking up from the working directory, then following
+  `git rev-parse --git-common-dir` to the main worktree. Every session
+  reads and writes the same files, so a claim is visible everywhere; the
+  script commits by pathspec under a lock, so concurrent sessions sharing
+  one working copy never stage each other's files. This is the mode for
+  multi-worktree work.
+- **In-project** — `.tickets/` is tracked, so ticket state rides the branch:
+  claims made on a feature branch are visible to the sessions of that
+  worktree, and propagate to other branches by merging, ledger conflicts
+  included. This mode suits a single-checkout project or a project whose
+  ticket commits land on an integration branch quickly.
+
+No symlink, copy or synchronization is involved in either mode.
 
 A worktree created for a ticket claims that ticket: the `take` of the batch
 and the worktree creation are one step, so no other session can take it.
@@ -303,11 +322,12 @@ how to split work. Mechanical rules are checked by `scripts/tickets lint`:
   frontmatter holds;
 - `## Blocked` exists exactly while the state is `blocked`;
 - `session` is present exactly in the states that require it;
-- every ticket referenced in a body is listed under `# dependencies`;
-- the `# TOC` section exists exactly when the heading threshold requires it;
+- every ticket referenced in a body is listed in that ticket's `depends`
+  list;
 - the version stamp is present and its major version matches the skill's.
 
-Hooks:
+The hooks ship in the skill's own `SKILL.md` frontmatter, so installing the
+skill registers them:
 
 - `Stop` runs `lint` and warns about `inprogress` tickets owned by the ending
   session.
@@ -328,10 +348,8 @@ add its own lines.
   hand diffs to the orchestrator; whether an optional `touches:` hint serializes
   tickets that edit the same files; how isolated worktrees fit the user's
   worktree rules.
-- **Dependency representation.** A frontmatter list of slugs would be
-  machine-readable, with the reasons kept in the body.
-- **Ticket table of contents.** Whether the heading threshold earns its diff
-  noise in short files.
+- **Ticket table of contents.** Whether tickets carry a `# TOC` section, and
+  past what heading count.
 - **`## Stage` sections.** Whether they stay distinct from findings and
   decisions.
 - **Ledger.** Whether the state suffix is generated from frontmatter, leaving

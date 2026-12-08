@@ -29,9 +29,12 @@ bodies by hand for prose only. The full specification lives in
   the project) or `tickets init --in-project` (`.tickets/` tracked by the
   project). Nested suits a project repository the human does not administer.
   The choice is permanent; the script has no re-init.
-- `/tickets take <slug>` or "do ticket X" — run `tickets take <slug>`. This
-  claims the ticket, its whole dependency batch, updates the ledger, commits
-  the claim, and binds this worktree. Then work on what the user actually
+- `/tickets take <slug>` or "do ticket X" — unless the user has already said
+  where the work happens (for example "no worktree" or "stay in this
+  checkout"), ask whether to create a worktree for the ticket before
+  claiming it. Then run `tickets take <slug>` in the checkout the work will
+  happen in. This claims the ticket, its whole dependency batch, commits the
+  claim, and binds that worktree. Then work on what the user actually
   asked for (see [The context ticket](#the-context-ticket)).
 - `tickets new <slug> "<title>" [--depends a,b]` — create a ticket in
   `backlog`; fill in the body: what it is for, what counts as finished, and

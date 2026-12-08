@@ -11,11 +11,13 @@ lists what is not settled.
 - [Division of responsibility](#division-of-responsibility)
 - [Skill repository layout](#skill-repository-layout)
 - [Project layout](#project-layout)
+- [Invocations](#invocations)
 - [Ticket file](#ticket-file)
 - [States](#states)
 - [Ledger](#ledger)
 - [Dependencies and batches](#dependencies-and-batches)
 - [Taking a ticket](#taking-a-ticket)
+- [The context ticket](#the-context-ticket)
 - [Storage and commits](#storage-and-commits)
 - [Worktrees](#worktrees)
 - [Versioning](#versioning)
@@ -50,9 +52,8 @@ ARCHITECTURE.md   this document
 ```
 
 `SKILL.md` stays small because it is loaded whenever the skill triggers. The
-references are read on demand. When the skill loads, it injects the current
-open ledger and the `lint` findings for the project, so the agent starts from
-the real state.
+references are read on demand. Nothing is injected at load time; the agent
+reads `TODO.md` when it needs the ledger.
 
 ## Project layout
 
@@ -63,6 +64,18 @@ the real state.
   <slug>.md                one file per ticket
   archive/                 finished tickets that left the root
 ```
+
+## Invocations
+
+The skill is invoked explicitly, never ambiently:
+
+- `/tickets init` — create `.tickets/`, `TODO.md` and the thin rule; the one
+  place where the storage mode is chosen.
+- `/tickets take <slug>` — claim a ticket and its batch, then bind this
+  worktree to the ticket.
+- A plain-language request such as "do ticket foo-bar" maps to `take`.
+- The remaining operations — `new`, `block`, `done`, `release`, `lint`,
+  `archive` — are plain script calls.
 
 ## Ticket file
 
@@ -172,6 +185,25 @@ The batch is a directed acyclic graph, so the session can schedule it. See
 An agent asked to pick the next ticket takes the first `backlog` entry of
 `## Open`, batch and all.
 
+## The context ticket
+
+A session often works in the context of a ticket without being asked to
+finish it: the user names a ticket, then steers the session towards whatever
+slice of it matters right now. The context ticket reaches the session through
+the worktree's `.claude/rules/ticket.md`, which Claude Code loads on its own;
+its text carries the ticket and how to read it:
+
+- the ticket is background; the session's goal is what the user asks for;
+- completing a task of the ticket, or deciding the work done already
+  satisfies a requirement of it, means ticking the task and linking the
+  artifact — not changing the ticket's state;
+- the state changes only when the session is finishing, blocking or releasing
+  the ticket.
+
+Claim and commitment are separate. Taking a ticket commits it to this
+session, so no other session touches it; it does not oblige this session to
+finish it. The `blocked` and release transitions cover the partial outcomes.
+
 ## Storage and commits
 
 The skill detects the storage mode from the filesystem:
@@ -205,8 +237,27 @@ involved.
 All sessions share one working copy and one index, so the script commits by
 pathspec under a lock and never stages other sessions' files.
 
-A worktree created for a ticket is named after the ticket's slug. The name is
-the whole binding; no field stores it.
+A worktree created for a ticket claims that ticket: the `take` of the batch
+and the worktree creation are one step, so no other session can take it.
+Taking writes a worktree-local rule file, `.claude/rules/ticket.md`, naming
+the claimed slugs and saying the worktree exists to work on them. Claude Code
+loads that file into every session started in the worktree, so the session
+learns its context ticket without being told. The file is untracked and is
+not required for the claim, which the frontmatter and the claim commit
+already carry. A session can also work on a ticket without a worktree: the
+invocation itself names the ticket, and a session that took a ticket finds it
+by its own session id in the frontmatter.
+
+Finding where a claimed ticket is being worked on is derivable, not stored.
+The frontmatter says the ticket is `inprogress` and names the owning session,
+but not the location. To locate the work, list the project repository's
+worktrees with `git worktree list --porcelain` and read each one's
+`ticket.md`. The file lives inside the worktree, so removing the worktree
+removes the reference to it, and the scan carries no state that can drift. A
+ticket claimed without a worktree leaves only the frontmatter to go on;
+peeking at such work means asking the session that holds it. The frontmatter
+stays the authority: a `ticket.md` naming a ticket the frontmatter says is
+free is a leftover, not a claim.
 
 ## Versioning
 
@@ -237,7 +288,6 @@ Hooks:
 
 - `Stop` runs `lint` and warns about `inprogress` tickets owned by the ending
   session.
-- Skill load injects the open ledger and the `lint` findings.
 
 The generated rule in `.claude/rules/tickets.md` is about ten lines. It makes
 two requirements ambient even when the user does not mention tickets: ticketed

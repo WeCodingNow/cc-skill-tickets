@@ -7,7 +7,9 @@ Nested storage therefore shares one copy across all of the project's
 worktrees; in-project storage rides the branch, so a worktree sees the
 claims of its own branch. All mutations take an exclusive lock on
 `.tickets/.lock` and commit by pathspec, so concurrent sessions sharing one
-working copy never stage each other's files.
+working copy never stage each other's files. Every commit message is the
+subject given in the command sections below under an `ai(tickets):` prefix:
+`ai(tickets): take <slug>`.
 
 Session id resolution, wherever a command needs one: `--session ID`, else
 `$CLAUDE_CODE_SESSION_ID`.

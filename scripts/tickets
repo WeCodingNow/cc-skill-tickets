@@ -140,7 +140,9 @@ class Lock:
 
 def commit(t, message, paths):
     """Commit exactly the given paths, under the lock. A no-op when the
-    paths match HEAD already."""
+    paths match HEAD already. The message carries the `ai(tickets):` prefix
+    so ticket commits stand out in any repository's log."""
+    message = "ai(tickets): " + message
     root = project_root(t)
     with Lock(t):
         if is_nested(t):

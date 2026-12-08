@@ -246,14 +246,11 @@ why one state transition is one commit, why the ledger line moves in the same
 commit as the ticket file, and why `lint` treats a dangling state as a defect:
 a broken invariant is not just a wrong file, it is a hole in the record.
 
-The subject forms follow the storage mode:
-
-- **Nested repository** — a short imperative naming the ticket by slug, such
-  as `take store-engine-seam` or `block store-engine-seam on human review`.
-  In a repository that holds only tickets, the subject needs no namespace.
-- **In-project** — the same imperative under an `ai(ticket):` prefix, such as
-  `ai(ticket): take store-engine-seam`, so ticket commits are separable from
-  the project's own history by subject alone.
+Every message is a short imperative naming the ticket by slug under an
+`ai(tickets):` prefix, in both storage modes: `ai(tickets): take
+store-engine-seam`, `ai(tickets): block store-engine-seam on human review`.
+Ticket commits are separable from surrounding history by subject alone,
+whether the repository holds only tickets or the project's own history too.
 
 Ticket creation and archiving are transitions too, and get the same treatment:
 a ticket appears with its `new` commit and leaves the root with its `archive`

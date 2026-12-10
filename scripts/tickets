@@ -2,6 +2,8 @@
 """tickets — local ticket system for long-running, ordered work.
 
 One markdown file per ticket under .tickets/, TODO.md as the ordered ledger.
+The file's directory follows the ticket's state: backlog and blocked sit in
+the root, in-progress tickets in in-progress/, done tickets in done/.
 Every mechanical step (state changes, ledger, claim commits) goes through
 this script; agents edit ticket bodies for prose only.
 """
@@ -15,6 +17,11 @@ import sys
 
 PROG = "tickets"
 STATES = ("backlog", "inprogress", "blocked", "done")
+# The directory a ticket file lives in follows its state: backlog and
+# blocked sit in the root, the other two in their own subdirectory.
+STATE_DIR = {"backlog": "", "inprogress": "in-progress",
+             "blocked": "", "done": "done"}
+SUBDIRS = ("", "in-progress", "done")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PROTECTED_BRANCHES = ("main", "master")
 
@@ -88,17 +95,25 @@ def require_tickets():
     return t
 
 
-def ticket_path(t, slug):
+def state_dir(state):
+    return STATE_DIR.get(state, "")
+
+
+def ticket_path(t, slug, state="backlog"):
+    d = state_dir(state)
+    if d:
+        return os.path.join(t, d, slug + ".md")
     return os.path.join(t, slug + ".md")
 
 
 def find_ticket(t, slug):
-    """Path of a ticket file, in the root or the archive; None if absent."""
-    p = ticket_path(t, slug)
-    if os.path.exists(p):
-        return p
-    a = os.path.join(t, "archive", slug + ".md")
-    return a if os.path.exists(a) else None
+    """Path of a ticket file, in the directory its location implies; None
+    if absent."""
+    for sub in SUBDIRS:
+        p = ticket_path(t, slug) if sub == "" else os.path.join(t, sub, slug + ".md")
+        if os.path.exists(p):
+            return p
+    return None
 
 
 def is_nested(t):
@@ -220,13 +235,26 @@ def render_ticket(fm, body):
 
 
 def write_ticket(t, slug, fm, body):
+    """Render and write the ticket into the directory its state maps to;
+    remove the previous file when the state change moved it. Returns the
+    old and new paths for the commit."""
     fm["tickets-version"] = skill_version()
-    with open(ticket_path(t, slug), "w") as f:
-        f.write(render_ticket(fm, body))
+    text = render_ticket(fm, body)
+    old = find_ticket(t, slug)
+    new = ticket_path(t, slug, fm["state"])
+    d = os.path.dirname(new)
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    with open(new, "w") as f:
+        f.write(text)
+    if old and os.path.realpath(old) != os.path.realpath(new):
+        os.remove(old)
+        return old, new
+    return new, new
 
 
 def load_ticket(t, slug):
-    p = ticket_path(t, slug)
+    p = find_ticket(t, slug)
     if not os.path.exists(p):
         die(f"no such ticket: {slug}")
     fm, body = parse_ticket(p)
@@ -269,9 +297,13 @@ def insert_blocked(body, summary, note):
 # ---------------------------------------------------------------- ledger
 
 LEDGER_ENTRY = re.compile(r"^- \[([^\]]+)\]\(([^)]+)\)(?:\s*·\s*\S+)?\s*$")
+LINK_RE = re.compile(r"\]\(([\w./-]+\.md)(#[^)\s]*)?\)")
+EXT_LINK_RE = re.compile(r"\]\((\.\./[^)#\s]*)(#[^)\s]*)?\)")
 
 
 def read_ledger(t):
+    """The ledger lists only tickets that are not done; a done ticket
+    persists solely as its file in done/."""
     path = os.path.join(t, "TODO.md")
     if not os.path.exists(path):
         die(f"{path} is missing; the ticket state may live on another "
@@ -279,40 +311,34 @@ def read_ledger(t):
             f"that has it, or re-init")
     with open(path) as f:
         lines = f.read().splitlines()
-    section = None
-    open_e, done_e, other = [], [], []
+    entries, other = [], []
     for line in lines:
-        if line.strip() == "## Open":
-            section = "open"
-            continue
-        if line.strip() == "## Done":
-            section = "done"
-            continue
         m = LEDGER_ENTRY.match(line)
         if m:
-            (open_e if section == "open" else done_e).append(
-                {"slug": m.group(1), "file": m.group(2)})
-        elif line.strip() and section:
+            entries.append({"slug": m.group(1), "file": m.group(2)})
+        elif line.strip() and not line.startswith("#") \
+                and line.strip() != "---" \
+                and not re.match(r"^tickets-version:", line):
             other.append(line)
-    return {"open": open_e, "done": done_e}, lines, other
+    return entries, lines, other
 
 
-def ledger_entry(slug):
-    return f"- [{slug}]({slug}.md)"
+def ledger_entry(t, slug):
+    p = find_ticket(t, slug)
+    rel = os.path.relpath(p, t) if p else slug + ".md"
+    return f"- [{slug}]({rel})"
 
 
-def ledger_text(entries):
+def ledger_text(t, entries):
     body = ["---", f"tickets-version: {skill_version()}", "---", "",
             "# Ledger", "", "## Open", ""]
-    body += [ledger_entry(e["slug"]) for e in entries["open"]]
-    body += ["", "## Done", ""]
-    body += [ledger_entry(e["slug"]) for e in entries["done"]]
+    body += [ledger_entry(t, e["slug"]) for e in entries]
     return "\n".join(body).rstrip("\n") + "\n"
 
 
 def write_ledger(t, entries):
     with open(os.path.join(t, "TODO.md"), "w") as f:
-        f.write(ledger_text(entries))
+        f.write(ledger_text(t, entries))
 
 
 
@@ -389,16 +415,16 @@ def cmd_new(args):
     if not SLUG_RE.match(slug):
         die(f"bad slug {slug!r}: lowercase letters, digits, hyphens")
     t = require_tickets()
-    if os.path.exists(ticket_path(t, slug)):
+    if find_ticket(t, slug):
         die(f"ticket already exists: {slug}")
     fm, body = parse_new(t, slug, title, opts.get("--depends"))
     entries, _, _ = read_ledger(t)
-    entries["open"].append({"slug": slug, "file": slug + ".md"})
+    entries.append({"slug": slug, "file": ""})
     with Lock(t):
-        write_ticket(t, slug, fm, body)
+        path, _ = write_ticket(t, slug, fm, body)
         write_ledger(t, entries)
-    commit(t, f"new {slug}", [ticket_path(t, slug),
-                              os.path.join(t, "TODO.md")])
+        fix_links(t)
+    commit(t, f"new {slug}", [path, os.path.join(t, "TODO.md")])
     out(f"created {slug} in backlog (appended to the end of Open; move the "
         f"line to repriorize)")
 
@@ -411,7 +437,7 @@ def parse_new(t, slug, title, depends):
     if depends:
         deps = [d.strip() for d in depends.split(",") if d.strip()]
         for d in deps:
-            if not os.path.exists(ticket_path(t, d)):
+            if find_ticket(t, d) is None:
                 die(f"--depends names a missing ticket: {d}")
         fm["depends"] = deps
         body += ["# Dependencies", ""]
@@ -468,11 +494,8 @@ def batch(t, slug, sid):
         order.append(s)
         chain.append(s)
         for d in fm.get("depends", []):
-            dp = find_ticket(t, d)
-            if dp is None:
+            if find_ticket(t, d) is None:
                 die(f"{s} depends on a missing ticket: {d}")
-            if "/archive/" in dp:
-                continue  # an archived ticket is done
             visit(d)
         chain.pop()
 
@@ -491,6 +514,13 @@ def batch(t, slug, sid):
 
 
 
+def note_move(moved, old, new):
+    """Record a file move for fix_links: the new path and the directory the
+    file lived in before."""
+    if os.path.realpath(old) != os.path.realpath(new):
+        moved[new] = os.path.dirname(old)
+
+
 def cmd_take(args):
     args, opts = take_args(args, {"--session"})
     if len(args) != 1:
@@ -499,12 +529,17 @@ def cmd_take(args):
     sid = my_session(opts.get("--session"))
     t = require_tickets()
     order = batch(t, slug, sid)
+    paths, moved = set(), {}
     with Lock(t):
         for s in order:
             fm, body = load_ticket(t, s)
             set_state(fm, body, "inprogress", session=sid)
-            write_ticket(t, s, fm, body)
-    commit(t, f"take {slug}", [ticket_path(t, s) for s in order])
+            old, new = write_ticket(t, s, fm, body)
+            paths |= {old, new}
+            note_move(moved, old, new)
+    fix_links(t, moved)
+    paths.add(os.path.join(t, "TODO.md"))
+    commit(t, f"take {slug}", sorted(paths))
     write_context_rule(t, order)
     if len(order) > 1:
         out(f"took {slug} with batch: {', '.join(s for s in order if s != slug)}")
@@ -553,14 +588,18 @@ def cmd_done(args):
     t = require_tickets()
     fm, body = finish_target(t, slug, sid)
     set_state(fm, body, "done")
+    paths, moved = set(), {}
     with Lock(t):
-        write_ticket(t, slug, fm, body)
+        old, new = write_ticket(t, slug, fm, body)
+        paths |= {old, new}
+        note_move(moved, old, new)
         entries, _, _ = read_ledger(t)
-        entries["open"] = [e for e in entries["open"] if e["slug"] != slug]
-        entries["done"].insert(0, {"slug": slug, "file": slug + ".md"})
+        entries = [e for e in entries if e["slug"] != slug]
         write_ledger(t, entries)
-    commit(t, f"done {slug}", [ticket_path(t, slug),
-                               os.path.join(t, "TODO.md")])
+    fix_links(t, moved)
+    paths.add(os.path.join(t, "TODO.md"))
+    commit(t, f"done {slug}", sorted(paths))
+    out(f"done {slug} to done/{slug}.md; removed it from the ledger")
 
 
 def cmd_block(args):
@@ -573,9 +612,12 @@ def cmd_block(args):
     fm, body = finish_target(t, slug, sid)
     set_state(fm, body, "blocked")
     body = insert_blocked(body, summary, opts.get("--note"))
+    moved = {}
     with Lock(t):
-        write_ticket(t, slug, fm, body)
-    commit(t, f"block {slug} on {summary}", [ticket_path(t, slug)])
+        old, new = write_ticket(t, slug, fm, body)
+        note_move(moved, old, new)
+    fix_links(t, moved)
+    commit(t, f"block {slug} on {summary}", sorted({old, new}))
 
 
 def cmd_release(args):
@@ -586,50 +628,70 @@ def cmd_release(args):
     t = require_tickets()
     fm, body = finish_target(t, slug, sid)
     set_state(fm, body, "backlog", drop_session=True)
+    moved = {}
     with Lock(t):
-        write_ticket(t, slug, fm, body)
-    commit(t, f"release {slug}", [ticket_path(t, slug)])
+        old, new = write_ticket(t, slug, fm, body)
+        note_move(moved, old, new)
+    fix_links(t, moved)
+    commit(t, f"release {slug}", sorted({old, new}))
     out(f"released {slug} to backlog; record in its body what is already "
         f"done")
 
 
-def cmd_archive(args):
-    if len(args) != 1:
-        die("usage: tickets archive <slug>")
-    slug = args[0]
-    t = require_tickets()
-    fm, _ = load_ticket(t, slug)
-    if fm["state"] != "done":
-        die(f"{slug} is {fm['state']}; only done tickets are archived")
-    arch = os.path.join(t, "archive")
-    os.makedirs(arch, exist_ok=True)
-    src, dst = ticket_path(t, slug), os.path.join(arch, slug + ".md")
-    with Lock(t):
-        with open(src) as f:
-            text = f.read()
-        with open(dst, "w") as f:
-            f.write(text)
-        os.remove(src)
-        fix_links(t, slug)
-        entries, _, _ = read_ledger(t)
-        entries["done"] = [e for e in entries["done"] if e["slug"] != slug]
-        write_ledger(t, entries)
-    commit(t, f"archive {slug}", [dst, src, os.path.join(t, "TODO.md")])
-    out(f"archived {slug} to archive/{slug}.md; removed it from the ledger")
 
-
-def fix_links(t, slug):
-    """Point root tickets' links at the archived file."""
-    old, new = f"]({slug}.md)", f"](archive/{slug}.md)"
-    for name in os.listdir(t):
-        if not name.endswith(".md"):
+def fix_links(t, moved=None):
+    """Rewrite links in every active ticket file and the ledger so they
+    resolve from the file's current directory. `../` links in a file that
+    just moved are re-expressed from the directory the file lived in
+    before; ticket links (a bare slug or a slug path) then follow the
+    target file's current location. Idempotent; run after every transition
+    that moves files. `moved` maps a ticket file's new path to its previous
+    directory.
+    """
+    moved = moved or {}
+    loc = {}  # slug -> the subdir the file sits in ('' is the root)
+    for sub in SUBDIRS:
+        d = os.path.join(t, sub) if sub else t
+        if os.path.isdir(d):
+            for n in os.listdir(d):
+                if n.endswith(".md") and n != "TODO.md":
+                    loc[n[:-3]] = sub
+    todo = os.path.join(t, "TODO.md")
+    files = [(todo, "")] if os.path.exists(todo) else []
+    for sub in SUBDIRS:
+        d = os.path.join(t, sub) if sub else t
+        if not os.path.isdir(d):
             continue
-        p = os.path.join(t, name)
-        with open(p) as f:
+        files += [(os.path.join(d, n), sub) for n in os.listdir(d)
+                  if n.endswith(".md") and n != "TODO.md"]
+
+    def rewrite(text, path):
+        src = os.path.dirname(path)
+        old_dir = moved.get(path)
+        if old_dir:
+            def ext_repl(m):
+                dst = os.path.normpath(os.path.join(old_dir, m.group(1)))
+                return f"]({os.path.relpath(dst, src)}{m.group(2) or ''})"
+
+            text = EXT_LINK_RE.sub(ext_repl, text)
+
+        def ticket_repl(m):
+            slug = m.group(1).split("/")[-1][:-3]
+            if slug not in loc:
+                return m.group(0)
+            dst = ticket_path(t, slug) if loc[slug] == "" \
+                else os.path.join(t, loc[slug], slug + ".md")
+            return f"]({os.path.relpath(dst, src)}{m.group(2) or ''})"
+
+        return LINK_RE.sub(ticket_repl, text)
+
+    for path, _ in files:
+        with open(path) as f:
             text = f.read()
-        if old in text:
-            with open(p, "w") as f:
-                f.write(text.replace(old, new))
+        new = rewrite(text, path)
+        if new != text:
+            with open(path, "w") as f:
+                f.write(new)
 
 
 # ------------------------------------------------------------------ lint
@@ -643,13 +705,20 @@ def cmd_lint(args):
     def bad(msg):
         problems.append(msg)
 
-    names = sorted(n for n in os.listdir(t)
-                   if n.endswith(".md") and n != "TODO.md")
-    slugs = {n[:-3] for n in names}
+    names = []
+    for sub in ("", "in-progress", "done"):
+        d = os.path.join(t, sub) if sub else t
+        if not os.path.isdir(d):
+            continue
+        for n in os.listdir(d):
+            if n.endswith(".md") and n != "TODO.md":
+                names.append((sub, n))
+    names.sort()
+    slugs = {n[:-3] for _, n in names}
     fms = {}
-    for name in names:
+    for sub, name in names:
         slug = name[:-3]
-        p = os.path.join(t, name)
+        p = os.path.join(t, sub, name) if sub else os.path.join(t, name)
         try:
             fm, body = parse_ticket(p)
         except SystemExit:
@@ -660,6 +729,9 @@ def cmd_lint(args):
             bad(f"{slug}: bad state {fm.get('state')!r}")
             continue
         st = fm["state"]
+        if state_dir(st) != sub:
+            where = sub or "the root"
+            bad(f"{slug}: state {st} but the file sits in {where}")
         sess = fm.get("session")
         if st == "backlog" and sess:
             bad(f"{slug}: backlog carries no session")
@@ -708,19 +780,27 @@ def cmd_lint(args):
         bad(f"TODO.md: stamped {m.group(1)}, skill is {v}; migration needed")
     entries, lines, stray = read_ledger(t)
     if stray:
-        bad(f"TODO.md: stray content outside the two sections: {stray}")
+        bad(f"TODO.md: stray content outside ## Open: {stray}")
     seen_slugs = []
-    for e in entries["open"] + entries["done"]:
+    for e in entries:
         seen_slugs.append(e["slug"])
-        if e["slug"] not in slugs:
+        p = find_ticket(t, e["slug"])
+        if p is None:
             bad(f"TODO.md: entry {e['slug']} has no ticket file")
+        elif e["file"] != os.path.relpath(p, t):
+            bad(f"TODO.md: entry {e['slug']} links to {e['file']}, the file "
+                f"sits at {os.path.relpath(p, t)}")
+        elif fms.get(e["slug"], ({}, []))[0].get("state") == "done":
+            bad(f"TODO.md: {e['slug']} is done; done tickets leave the "
+                f"ledger")
     for slug in slugs:
-        if slug not in seen_slugs:
+        if fms.get(slug, ({}, []))[0].get("state") != "done" \
+                and slug not in seen_slugs:
             bad(f"TODO.md: {slug} is missing from the ledger")
     if len(seen_slugs) != len(set(seen_slugs)):
         bad("TODO.md: a ticket appears more than once")
-    if "## Open" not in todo_text or "## Done" not in todo_text:
-        bad("TODO.md: missing the ## Open or ## Done section")
+    if "## Open" not in todo_text:
+        bad("TODO.md: missing the ## Open section")
 
     if problems:
         for p in problems:
@@ -741,30 +821,40 @@ def title_of(body):
 def cmd_ledger(args):
     t = require_tickets()
     entries, _, _ = read_ledger(t)
-    names = sorted(n[:-3] for n in os.listdir(t)
-                   if n.endswith(".md") and n != "TODO.md")
-    known = {e["slug"] for e in entries["open"] + entries["done"]}
+    names = []
+    for sub in SUBDIRS:
+        d = os.path.join(t, sub) if sub else t
+        if not os.path.isdir(d):
+            continue
+        names += [n[:-3] for n in os.listdir(d)
+                  if n.endswith(".md") and n != "TODO.md"]
+    names.sort()
+    known = {e["slug"] for e in entries}
     for slug in names:
         if slug not in known:
-            entries["open"].append({"slug": slug, "file": slug + ".md"})
+            entries.append({"slug": slug, "file": ""})
             out(f"ledger: appended missing ticket {slug}")
-    dropped = []
-    for section in ("open", "done"):
-        keep = []
-        for e in entries[section]:
-            if os.path.exists(ticket_path(t, e["slug"])):
-                keep.append(e)
-            else:
-                dropped.append(e["slug"])
-        entries[section] = keep
+    dropped, done_out = [], []
+    keep = []
+    for e in entries:
+        p = find_ticket(t, e["slug"])
+        if p is None:
+            dropped.append(e["slug"])
+        elif os.path.basename(os.path.dirname(p)) == "done":
+            done_out.append(e["slug"])
+        else:
+            keep.append(e)
+    entries = keep
     if dropped:
         out(f"ledger: dropped entries with no ticket file: "
             f"{', '.join(dropped)}")
+    if done_out:
+        out(f"ledger: dropped done tickets: {', '.join(done_out)}")
     with Lock(t):
         todo = os.path.join(t, "TODO.md")
         with open(todo) as f:
             old = f.read()
-        new = ledger_text(entries)
+        new = ledger_text(t, entries)
         if old == new:
             out("ledger: already in sync")
             return
@@ -826,15 +916,19 @@ def cmd_stop_check(args):
     if t is None:
         sys.exit(0)
     mine = []
-    for name in os.listdir(t):
-        if not name.endswith(".md") or name == "TODO.md":
+    for sub in ("", "in-progress", "done"):
+        d = os.path.join(t, sub) if sub else t
+        if not os.path.isdir(d):
             continue
-        try:
-            fm, _ = parse_ticket(os.path.join(t, name))
-        except SystemExit:
-            continue
-        if fm.get("state") == "inprogress" and fm.get("session") == sid:
-            mine.append(name[:-3])
+        for name in os.listdir(d):
+            if not name.endswith(".md") or name == "TODO.md":
+                continue
+            try:
+                fm, _ = parse_ticket(os.path.join(d, name))
+            except SystemExit:
+                continue
+            if fm.get("state") == "inprogress" and fm.get("session") == sid:
+                mine.append(name[:-3])
     if not mine:
         sys.exit(0)
     print(f"{PROG}: session ends with tickets still inprogress: "
@@ -857,12 +951,14 @@ commands:
                                block the ticket
   release <slug> [--session ID]
                                give the ticket back to backlog
-  archive <slug>               move a done ticket to archive/
   lint                         check the mechanical invariants
   ledger                       regenerate TODO.md from the frontmatter
   where <slug>                 find the worktree working the ticket
   version                      print the skill version
   stop-check                   Stop hook entry point; reads hook JSON
+
+Ticket files sit in the directory their state maps to: backlog and blocked
+in the root, inprogress in in-progress/, done in done/.
 """
 
 
@@ -873,7 +969,7 @@ def main():
     cmd, args = sys.argv[1], sys.argv[2:]
     table = {
         "init": cmd_init, "new": cmd_new, "take": cmd_take, "done": cmd_done,
-        "block": cmd_block, "release": cmd_release, "archive": cmd_archive,
+        "block": cmd_block, "release": cmd_release,
         "lint": cmd_lint, "ledger": cmd_ledger, "where": cmd_where,
         "version": lambda a: out(skill_version()),
         "stop-check": cmd_stop_check,

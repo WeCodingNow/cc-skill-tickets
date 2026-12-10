@@ -14,13 +14,17 @@ subject given in the command sections below under an `ai(tickets):` prefix:
 Session id resolution, wherever a command needs one: `--session ID`, else
 `$CLAUDE_CODE_SESSION_ID`.
 
+The ticket file's directory follows its state: backlog and blocked tickets
+sit in the root, `inprogress` in `in-progress/`, `done` in `done/`. Every
+command that changes the state moves the file and rewrites the ticket links
+and the moved file's `../` links so they resolve from the new location.
+
 - [init](#init)
 - [new](#new)
 - [take](#take)
 - [done](#done)
 - [block](#block)
 - [release](#release)
-- [archive](#archive)
 - [lint](#lint)
 - [ledger](#ledger)
 - [where](#where)
@@ -74,8 +78,8 @@ tickets done <slug> [--session ID]
 ```
 
 Refuses unless the ticket is `inprogress` under the calling session. Sets
-`done`, moves the ledger line to the top of `## Done`. Commit:
-`done <slug>`.
+`done`, moves the file to `.tickets/done/<slug>.md` and drops its ledger
+line — a done ticket persists solely as its file. Commit: `done <slug>`.
 
 ## block
 
@@ -99,16 +103,6 @@ Refuses unless the ticket is `inprogress` under the calling session. Sets
 `backlog`, drops the session. The agent records in the body what is already
 done. Commit: `release <slug>`.
 
-## archive
-
-```
-tickets archive <slug>
-```
-
-Refuses unless the ticket is `done`. Moves the file to
-`.tickets/archive/<slug>.md`, rewrites root tickets' `](slug.md)` links to
-`](archive/slug.md)`, drops the ledger line. Commit: `archive <slug>`.
-
 ## lint
 
 ```
@@ -119,12 +113,14 @@ Checks, one line per problem, exit 1 on any:
 
 - every ticket file parses; state is valid; `session` present exactly in
   `inprogress`/`blocked`/`done`;
+- the file sits in the directory its state maps to;
 - `## Blocked` exists exactly while the state is `blocked`;
 - the H1 equals the frontmatter title;
 - the `tickets-version` stamp is present and its major matches the skill's;
 - every `depends` entry exists, and the dependency graph has no cycles;
-- `TODO.md` carries the stamp; every ticket appears exactly once; ledger
-  states match frontmatter; no stray content outside `## Open`/`## Done`.
+- `TODO.md` carries the stamp; every ticket that is not done appears exactly
+  once, done tickets appear nowhere; ledger entries link through the file's
+  current directory; no stray content outside `## Open`.
 
 ## ledger
 
@@ -132,9 +128,9 @@ Checks, one line per problem, exit 1 on any:
 tickets ledger
 ```
 
-Regenerates `TODO.md` from the frontmatter: refreshes state suffixes,
-appends tickets missing from the ledger to the end of `## Open`, drops
-entries whose file is gone, reports both. No-op when already in sync.
+Regenerates `TODO.md` from the frontmatter: appends tickets missing from
+the ledger to the end of `## Open`, drops entries whose ticket is done or
+whose file is gone, reports both. No-op when already in sync.
 Commit when it changes: `regenerate ledger`.
 
 ## where

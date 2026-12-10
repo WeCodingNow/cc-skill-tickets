@@ -16,7 +16,7 @@ ARCHITECTURE.md   the design and the specification
 AGENTS.md         this file
 VERSION           the semantic version
 scripts/tickets   the CLI: init, new, take, done, block, release,
-                  archive, lint, ledger, where, version, stop-check
+                  lint, ledger, where, version, stop-check
 scripts/tickets-stop.sh
                   the Stop hook wrapper; calls `tickets stop-check`
 templates/        files the script renders: rule.md, ticket.md, todo.md,

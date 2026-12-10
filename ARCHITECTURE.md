@@ -67,8 +67,9 @@ reads `TODO.md` when it needs the ledger.
 .claude/rules/tickets.md   thin rule, written once by `init`
 .tickets/
   TODO.md                  the ledger
-  <slug>.md                one file per ticket
-  archive/                 finished tickets that left the root
+  <slug>.md                backlog and blocked tickets
+  in-progress/             tickets a session is working on
+  done/                    finished tickets
 ```
 
 ## Invocations
@@ -81,7 +82,7 @@ The skill is invoked explicitly, never ambiently:
   worktree to the ticket.
 - A plain-language request such as "do ticket foo-bar" maps to `take`.
 - The remaining operations — `new`, `block`, `done`, `release`, `lint`,
-  `archive` — are plain script calls.
+  `ledger` — are plain script calls.
 
 ## Ticket file
 
@@ -141,21 +142,26 @@ Transitions:
 A ticket is never left `inprogress` when its session ends: the session
 finishes, blocks or releases it first.
 
+The ticket file's directory follows its state: backlog and blocked tickets
+sit in the root, `inprogress` in `in-progress/`, `done` in `done/`. Every
+transition that changes the state moves the file, and the script rewrites
+the links that point at the file and the links the file carries itself.
+
 ## Ledger
 
-`TODO.md` carries the version stamp in its frontmatter and two sections.
+`TODO.md` carries the version stamp in its frontmatter and one section.
 `## Open` lists every ticket that is not done in priority order; the first
-entry is the next ticket to take. `## Done` lists finished tickets, newest
-first. An entry is one line, the slug as a link to its file:
+entry is the next ticket to take. A done ticket leaves the ledger and
+persists solely as its file in `done/`. An entry is one line, the slug as
+a link through the file's current directory:
 
 ```markdown
-- [store-engine-seam](store-engine-seam.md)
+- [store-engine-seam](in-progress/store-engine-seam.md)
 ```
 
-Position in `## Open` is the order, so reprioritizing is moving a line. A
-ticket that becomes `done` moves to the top of `## Done`. The state lives in
-the ticket file's frontmatter alone; `take` and `done` update the ledger
-line's position in the same commit as the ticket file, and `block` and
+Position in `## Open` is the order, so reprioritizing is moving a line. The
+state lives in the ticket file's frontmatter alone; `take` and `done`
+update the ledger in the same commit as the ticket file, and `block` and
 `release` touch only the ticket file.
 
 ## Dependencies and batches
@@ -252,9 +258,9 @@ store-engine-seam`, `ai(tickets): block store-engine-seam on human review`.
 Ticket commits are separable from surrounding history by subject alone,
 whether the repository holds only tickets or the project's own history too.
 
-Ticket creation and archiving are transitions too, and get the same treatment:
-a ticket appears with its `new` commit and leaves the root with its `archive`
-commit, so the log covers the whole life from creation to the archive move.
+Ticket creation is a transition too, and gets the same treatment: a ticket
+appears with its `new` commit, and the log covers its whole life from
+creation through every state change to the `done` move.
 
 ## Worktrees
 
@@ -318,6 +324,7 @@ how to split work. Mechanical rules are checked by `scripts/tickets lint`:
 
 - every ticket appears in the ledger exactly once, with the state its
   frontmatter holds;
+- the ticket file sits in the directory its state maps to;
 - `## Blocked` exists exactly while the state is `blocked`;
 - `session` is present exactly in the states that require it;
 - every ticket referenced in a body is listed in that ticket's `depends`
@@ -349,8 +356,6 @@ add its own lines.
 - **Dropping work.** A state or transition for tickets that become irrelevant.
 - **Dead sessions.** Timestamps such as when a ticket was taken and last
   updated, so a stale `inprogress` is detectable.
-- **Archive.** The directory layout and a slug-only link form that survives
-  moving files.
 - **Packaging.** A plain skill, or a plugin that bundles the skill, hooks and
   script.
 - **In-project storage.** How ticket commits satisfy a rule that forbids

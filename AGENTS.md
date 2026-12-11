@@ -15,18 +15,20 @@ SKILL.md          the skill: triggers, invocation flows, judgment rules
 ARCHITECTURE.md   the design and the specification
 AGENTS.md         this file
 VERSION           the semantic version
-scripts/tickets   the CLI: init, new, take, done, block, release,
-                  lint, ledger, where, version, stop-check
+scripts/tickets   shim that runs the installed `tickets` CLI: init, new,
+                  take, done, block, release, lint, ledger, where,
+                  version, stop-check
 scripts/tickets-stop.sh
                   the Stop hook wrapper; calls `tickets stop-check`
-templates/        files the script renders: rule.md, ticket.md, todo.md,
+templates/        files the CLI renders: rule.md, ticket.md, todo.md,
                   ticket-context.md
 references/commands.md
                   the CLI reference
 ```
 
-The script is Python 3, standard library only. It must run on any Python
-3.8+ without dependencies.
+The CLI is the `tickets-cli` Python package (`uv tool install
+~/Code/tickets-cli`), which the skill requires on `PATH`. Its package
+version and `VERSION` move together.
 
 ## Versioning
 

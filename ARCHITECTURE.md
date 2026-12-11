@@ -13,6 +13,7 @@ lists what is not settled.
 - [Project layout](#project-layout)
 - [Invocations](#invocations)
 - [Ticket file](#ticket-file)
+- [Sessions](#sessions)
 - [States](#states)
 - [Ledger](#ledger)
 - [Dependencies and batches](#dependencies-and-batches)
@@ -20,6 +21,7 @@ lists what is not settled.
 - [The context ticket](#the-context-ticket)
 - [Storage and commits](#storage-and-commits)
 - [History](#history)
+- [Human changes](#human-changes)
 - [Worktrees](#worktrees)
 - [Versioning](#versioning)
 - [Enforcement](#enforcement)
@@ -45,7 +47,8 @@ every project using it follows the same rules.
 SKILL.md          trigger conditions, a short model, pointers to references
 references/       the specification split by topic: format, states, taking
                   and batches, working, ledger, commits, worktrees
-scripts/tickets   the CLI; see references/commands.md
+scripts/tickets   shim that runs the installed `tickets` CLI; see
+                  references/commands.md
 scripts/tickets-stop.sh
                   the Stop hook wrapper
 templates/        files the script renders: rule.md, ticket.md, todo.md,
@@ -96,9 +99,9 @@ Frontmatter fields:
 - `title` — one line, always double-quoted, because titles commonly contain
   `: ` which is a parse error in an unquoted YAML scalar.
 - `state` — see [States](#states).
-- `session` — a Claude Code session id. Absent in `backlog`; the working
-  session in `inprogress`; the last session that worked on the ticket in
-  `blocked` and `done`.
+- `session` — the sessions that worked on the ticket: absent until the first
+  one takes it, then a single id or a list of ids; see
+  [Sessions](#sessions).
 - `depends` — the slugs of the tickets this one depends on; see
   [Dependencies and batches](#dependencies-and-batches).
 - `tickets-version` — the skill version that last wrote the file. See
@@ -119,14 +122,46 @@ context, dependencies, blocks and artifacts:
 - `## Artifacts` — links to deliverables, each added as soon as the artifact
   exists.
 
+## Sessions
+
+`session` lets a reader trace a ticket back to the Claude Code sessions that
+worked on it, so that the conversation behind a piece of work can be looked
+up from the ticket. One session is a scalar, several are a list, oldest
+first:
+
+```yaml
+session: 7f3a9c1e
+session:
+  - 4d2b80aa
+  - manual
+  - 7f3a9c1e
+```
+
+- An entry is a Claude Code session id, or `manual`: a human acting on the
+  ticket through the CLI.
+- Every state change appends the acting session. An id already in the list
+  moves to the end, so each id appears once and its position is the time of
+  its latest action. A human changing the state of `[s2, manual, s1]` leaves
+  `[s2, s1, manual]`.
+- The order is weak. The last entry is taken as the session that last worked
+  on the ticket, and as the owner of an `inprogress` ticket. Parallel
+  sessions can interleave, so nothing requires the order to be exact.
+- The CLI reads the acting session from `--session`, else from
+  `$CLAUDE_CODE_SESSION_ID`, which an agent's shell carries; with neither,
+  the caller is a human and the session is `manual`. `manual` may finish,
+  block or release an `inprogress` ticket owned by any session; every other
+  session acts only on a ticket it owns.
+- `release` keeps the list, so a ticket in `backlog` that was worked on
+  before still names those sessions.
+
 ## States
 
 | State | Meaning | `session` |
 |---|---|---|
-| `backlog` | Known work that nobody has started. | absent |
-| `inprogress` | A session is working on it now. | the working session |
-| `blocked` | Work cannot continue until something outside the agent's reach is resolved. | the last session that worked on it |
-| `done` | Finished; deliverables are linked. | the last session that worked on it |
+| `backlog` | Known work that nobody has started, or that was released. | absent until the ticket has been worked on |
+| `inprogress` | A session is working on it now. | the sessions so far; the working session is last |
+| `blocked` | Work cannot continue until something outside the agent's reach is resolved. | the sessions so far |
+| `done` | Finished; deliverables are linked. | the sessions so far |
 
 Transitions:
 
@@ -135,8 +170,16 @@ Transitions:
 - `blocked` → `inprogress`: a session takes the ticket once every block is
   resolved; the taking commit removes the resolved blocks.
 - `inprogress` → `done`: the work is finished.
+
+`tickets done` on a `blocked` ticket performs `blocked` → `inprogress` and
+then `inprogress` → `done`, each as a full transition with its own commit.
+No direct `blocked` → `done` exists: the CLI's one state-changing function
+accepts only the transitions listed here, so a hook on a transition would run
+for every path to `done`. The unblocking step drops the `## Blocked` section
+when a human runs it; any other session must have removed the resolved
+sections already, as `take` requires.
 - `inprogress` → `backlog`: a session gives the ticket up unfinished. It
-  removes `session` and records in the body what is already done.
+  records in the body what is already done.
 
 `done` is final. Follow-up work is a new ticket.
 
@@ -190,12 +233,13 @@ it is the session's decision, not the format's.
 2. Proceed only if the state is `backlog`, or `blocked` with every block
    resolved. A ticket `inprogress` under another session stays with that
    session; if that session looks dead, ask the human.
-3. Read the session id from `$CLAUDE_CODE_SESSION_ID`.
+3. Read the acting session as [Sessions](#sessions) describes.
 4. Resolve `# dependencies`. A `done` dependency is satisfied. A dependency
    `inprogress` under another session is waited on. Every other dependency
    joins the batch, following their own dependencies transitively.
 5. Commit the claim for the whole batch in one commit: each ticket gets
-   `state: inprogress` and the session id, and every ledger line changes. The
+   `state: inprogress` and the session appended to `session`, and every
+   ledger line changes. The
    commit comes before any other work, so the claim is visible to every other
    session. The commit contains only the paths the script touched.
 6. Work the batch in this session.
@@ -264,6 +308,26 @@ Ticket creation is a transition too, and gets the same treatment: a ticket
 appears with its `new` commit, and the log covers its whole life from
 creation through every state change to the `done` move.
 
+## Human changes
+
+A human works on tickets with an editor, `git` and the same CLI. The body is
+free text for them. The frontmatter fields `state`, `session` and the ref
+fields (`taken-at`, `done-at`) change only through CLI commands; a human who
+edits them by hand is refused when the CLI next commits for them. An agent
+is not held to this.
+
+When a human runs `tickets done`, the CLI commits for them, as
+`ai(tickets): manual done <slug>`, in the repository that holds `.tickets/`:
+its own nested repository, or the project repository when it tracks the
+ticket. A ticket tracked by neither is an error. The commit holds the
+ticket's staged edits together with the state change the CLI applies on top
+(`state`, `session` with `manual` last, `done-at`), the ledger line and the
+link rewrites; other staged changes stay staged. On a blocked ticket the
+unblocking transition comes first, as `ai(tickets): manual take <slug>`, and
+carries the staged edits and `taken-at`; the `done` commit follows. Unstaged
+changes in the ticket are an error that asks for staging. `--no-git` skips
+the commits and every git check.
+
 ## Worktrees
 
 Ticket state is coordination state, and the two storage modes share it
@@ -330,7 +394,8 @@ how to split work. Mechanical rules are checked by `scripts/tickets lint`:
   frontmatter holds;
 - the ticket file sits in the directory its state maps to;
 - `## Blocked` exists exactly while the state is `blocked`;
-- `session` is present exactly in the states that require it;
+- `session` is present in `inprogress`, `blocked` and `done`, and lists no id
+  twice;
 - every ticket referenced in a body is listed in that ticket's `depends`
   list;
 - the version stamp is present and its major version matches the skill's.

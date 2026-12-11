@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
 # Run the tickets CLI installed by `uv tool install ~/Code/tickets-cli`
-# (see ~/Code/tickets-cli). The bundled implementation remains as
-# tickets-legacy for when the installed tool is absent, e.g. on a fresh
-# machine before the install, so the skill keeps working there.
-if command -v tickets >/dev/null 2>&1; then
-    exec tickets "$@"
-fi
-exec python3 "$(dirname "$0")/tickets-legacy" "$@"
+# (see ~/Code/tickets-cli); the skill requires it on PATH.
+exec tickets "$@"

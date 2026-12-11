@@ -61,7 +61,10 @@ The full specification lives in
 other session before any work starts. Never take a ticket that is
 `inprogress` under another session — the script refuses; if that session
 looks dead, ask the human. One transition is one commit; the script does
-this itself. In-project storage refuses to commit on `main`/`master`,
+this itself. The ticket's `session` frontmatter lists the sessions that
+worked on it, oldest first (a scalar for one, a list for several), with
+`manual` standing for the human acting through the CLI; the last entry owns
+an `inprogress` ticket. The script maintains it, never edit it by hand. In-project storage refuses to commit on `main`/`master`,
 because the human's rules forbid it; ask the human where ticket commits
 should go in such a project.
 

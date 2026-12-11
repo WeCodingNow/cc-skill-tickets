@@ -1,6 +1,7 @@
 # Command reference
 
-`scripts/tickets` — Python 3, standard library only. Every command locates
+`scripts/tickets` runs the installed `tickets` CLI (the `tickets-cli` Python
+package), which the skill requires on `PATH`. Every command locates
 the working `.tickets/` on its own: it walks up from the working directory,
 then follows `git rev-parse --git-common-dir` to the main worktree's copy.
 Nested storage therefore shares one copy across all of the project's
@@ -11,8 +12,18 @@ working copy never stage each other's files. Every commit message is the
 subject given in the command sections below under an `ai(tickets):` prefix:
 `ai(tickets): take <slug>`.
 
-Session id resolution, wherever a command needs one: `--session ID`, else
-`$CLAUDE_CODE_SESSION_ID`.
+A `<slug>` argument may also be written as the file name (`foo.md`) or a
+path to the file (`.tickets/blocked/foo.md`); every form names `foo`, in
+whichever state directory the ticket sits.
+
+Session resolution, wherever a command acts on a ticket: `--session ID`,
+else `$CLAUDE_CODE_SESSION_ID` (set in an agent's shell), else `manual` — a
+human running the CLI from a plain shell. A state change appends the
+resolved session to the ticket's `session` list, moving an id that is already
+there to the end; see [Sessions](../ARCHITECTURE.md#sessions). `manual` may
+finish, block or release an `inprogress` ticket whatever session owns it;
+any other session acts only on a ticket whose last `session` entry is its
+own.
 
 The ticket file's directory follows its state: backlog tickets
 sit in the root, `blocked` in `blocked/`, `inprogress` in `in-progress/`,
@@ -67,7 +78,7 @@ Computes the batch: the ticket plus its `depends`, transitively. A `done`
 dependency is satisfied; an `inprogress` dependency held by another session
 aborts the take (wait, or ask the human if that session looks dead); a
 `blocked` dependency with unresolved `###` sections aborts the take. Every
-ticket in the batch becomes `inprogress` with the session id, the ledger
+ticket in the batch becomes `inprogress` with the session appended, the ledger
 lines follow, one commit `take <slug>` carries it all. Then, when binding,
 writes `.claude/rules/ticket.md` in the current worktree, one bullet per
 batch ticket.
@@ -80,12 +91,35 @@ the default.
 ## done
 
 ```
-tickets done <slug> [--session ID]
+tickets done <slug> [--session ID] [--no-git]
 ```
 
 Refuses unless the ticket is `inprogress` under the calling session. Sets
-`done`, moves the file to `.tickets/done/<slug>.md` and drops its ledger
-line — a done ticket persists solely as its file. Commit: `done <slug>`.
+`done`, appends the session, moves the file to `.tickets/done/<slug>.md` and
+drops its ledger line — a done ticket persists solely as its file. Commit:
+`done <slug>`.
+
+A `blocked` ticket is finished as two transitions: first `blocked` →
+`inprogress` for that ticket alone (no dependency batch), commit `take
+<slug>`, then `inprogress` → `done`. The first step refuses unresolved
+`## Blocked` subsections unless the caller is a human, whose `done` drops the
+section.
+
+A human (session `manual`) gets commits that hold only the ticket's own work:
+`manual take <slug>` and `manual done <slug>`, each with the state change, its
+`session` and `taken-at`/`done-at` fields, the ledger line and the link
+rewrites in clean files; the ticket's staged edits ride the first commit.
+Other staged changes stay staged. The command refuses when
+
+- the ticket is not tracked by the repository that holds `.tickets/` (its
+  own nested repository, or the project repository);
+- the ticket has unstaged changes — stage them first;
+- `state`, `session`, `taken-at` or `done-at` differ from `HEAD`: these
+  fields move only through `tickets` commands;
+- `TODO.md` has uncommitted changes.
+
+`--no-git` rewrites the files and runs no git command at all: no checks, no
+commit.
 
 ## block
 
@@ -94,7 +128,7 @@ tickets block <slug> "<summary>" [--note "..."]
 ```
 
 Refuses unless the ticket is `inprogress` under the calling session. Sets
-`blocked`, writes a `## Blocked` section with a `### <summary>` subsection
+`blocked`, appends the session, writes a `## Blocked` section with a `### <summary>` subsection
 carrying the note (or a placeholder telling the agent what the prose must
 say), inserted before `## Artifacts` when that section exists. Commit:
 `block <slug> on <summary>`.
@@ -106,8 +140,8 @@ tickets release <slug> [--session ID]
 ```
 
 Refuses unless the ticket is `inprogress` under the calling session. Sets
-`backlog`, drops the session. The agent records in the body what is already
-done. Commit: `release <slug>`.
+`backlog` and appends the session; the `session` list stays. The agent
+records in the body what is already done. Commit: `release <slug>`.
 
 ## lint
 
@@ -117,8 +151,8 @@ tickets lint
 
 Checks, one line per problem, exit 1 on any:
 
-- every ticket file parses; state is valid; `session` present exactly in
-  `inprogress`/`blocked`/`done`;
+- every ticket file parses; state is valid; `session` present in
+  `inprogress`/`blocked`/`done` and lists no id twice;
 - the file sits in the directory its state maps to;
 - `## Blocked` exists exactly while the state is `blocked`;
 - the H1 equals the frontmatter title;
@@ -156,7 +190,8 @@ Prints the skill version from `VERSION`.
 ## stop-check
 
 The Stop hook entry point. Reads the hook JSON on stdin for `session_id`
-(falls back to `$CLAUDE_CODE_SESSION_ID`), finds `inprogress` tickets owned
-by that session, and exits 2 with a warning on stderr if any exist — the
+(falls back to `$CLAUDE_CODE_SESSION_ID`), finds `inprogress` tickets whose
+last `session` entry is that session, and exits 2 with a warning on stderr if
+any exist — the
 session finishes, blocks or releases them before the turn ends. Exits 0
 silently otherwise, including when no `.tickets/` exists.

@@ -78,7 +78,8 @@ Computes the batch: the ticket plus its `depends`, transitively. A `done`
 dependency is satisfied; an `inprogress` dependency held by another session
 aborts the take (wait, or ask the human if that session looks dead); a
 `blocked` dependency with unresolved `###` sections aborts the take. Every
-ticket in the batch becomes `inprogress` with the session appended, the ledger
+ticket in the batch becomes `inprogress` with the session appended and
+`taken-at` set to the checkout's short `HEAD` (an existing value is kept), the ledger
 lines follow, one commit `take <slug>` carries it all. Then, when binding,
 writes `.claude/rules/ticket.md` in the current worktree, one bullet per
 batch ticket.
@@ -95,7 +96,8 @@ tickets done <slug> [--session ID] [--no-git]
 ```
 
 Refuses unless the ticket is `inprogress` under the calling session. Sets
-`done`, appends the session, moves the file to `.tickets/done/<slug>.md` and
+`done`, appends the session, sets `done-at` to the commit that carries the
+work (see `ARCHITECTURE.md`), moves the file to `.tickets/done/<slug>.md` and
 drops its ledger line — a done ticket persists solely as its file. Commit:
 `done <slug>`.
 

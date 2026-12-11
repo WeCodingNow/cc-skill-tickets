@@ -102,6 +102,15 @@ Frontmatter fields:
 - `session` — the sessions that worked on the ticket: absent until the first
   one takes it, then a single id or a list of ids; see
   [Sessions](#sessions).
+- `taken-at` — short hash of the checkout's `HEAD` when the ticket was first
+  taken. Written by `take`, never changed by later commits, kept across
+  `block` and the take that unblocks, dropped by `release`. Absent outside a
+  git repository.
+- `done-at` — short hash of the commit that carries the work, written by
+  `done`. A commit cannot name itself, so with in-project storage, where the
+  `done` commit lands on the same branch, the hash is that of the nearest
+  commit below it that is not an `ai(tickets):` commit. With nested storage
+  it is the checkout's `HEAD`. Dropped by `release`.
 - `depends` — the slugs of the tickets this one depends on; see
   [Dependencies and batches](#dependencies-and-batches).
 - `tickets-version` — the skill version that last wrote the file. See

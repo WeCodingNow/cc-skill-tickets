@@ -67,8 +67,9 @@ reads `TODO.md` when it needs the ledger.
 .claude/rules/tickets.md   thin rule, written once by `init`
 .tickets/
   TODO.md                  the ledger
-  <slug>.md                backlog and blocked tickets
+  <slug>.md                backlog tickets
   in-progress/             tickets a session is working on
+  blocked/                 tickets waiting on something outside the agent's reach
   done/                    finished tickets
 ```
 
@@ -142,8 +143,9 @@ Transitions:
 A ticket is never left `inprogress` when its session ends: the session
 finishes, blocks or releases it first.
 
-The ticket file's directory follows its state: backlog and blocked tickets
-sit in the root, `inprogress` in `in-progress/`, `done` in `done/`. Every
+The ticket file's directory follows its state: backlog tickets
+sit in the root, `blocked` in `blocked/`, `inprogress` in `in-progress/`,
+`done` in `done/`. Every
 transition that changes the state moves the file, and the script rewrites
 the links that point at the file and the links the file carries itself.
 

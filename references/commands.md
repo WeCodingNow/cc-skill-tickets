@@ -14,8 +14,9 @@ subject given in the command sections below under an `ai(tickets):` prefix:
 Session id resolution, wherever a command needs one: `--session ID`, else
 `$CLAUDE_CODE_SESSION_ID`.
 
-The ticket file's directory follows its state: backlog and blocked tickets
-sit in the root, `inprogress` in `in-progress/`, `done` in `done/`. Every
+The ticket file's directory follows its state: backlog tickets
+sit in the root, `blocked` in `blocked/`, `inprogress` in `in-progress/`,
+`done` in `done/`. Every
 command that changes the state moves the file and rewrites the ticket links
 and the moved file's `../` links so they resolve from the new location.
 

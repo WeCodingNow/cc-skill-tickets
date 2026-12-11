@@ -14,9 +14,10 @@ hooks:
 
 This repository tracks long-running, ordered work as tickets: one markdown
 file per ticket under `.tickets/`, `TODO.md` as the ordered ledger. The
-ticket file's directory follows its state: backlog and blocked tickets sit
-in the root, in-progress tickets in `.tickets/in-progress/`, done tickets
-in `.tickets/done/`. The script owns every mechanical step — state changes,
+ticket file's directory follows its state: backlog tickets sit in the root,
+blocked tickets in `.tickets/blocked/`, in-progress tickets in
+`.tickets/in-progress/`, done tickets in `.tickets/done/`. The script owns
+every mechanical step — state changes,
 the file moves, the ledger, the claim commits — so run it rather than
 editing ticket files for state. Edit ticket bodies by hand for prose only.
 The full specification lives in

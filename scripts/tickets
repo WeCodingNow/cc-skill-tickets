@@ -2,8 +2,9 @@
 """tickets — local ticket system for long-running, ordered work.
 
 One markdown file per ticket under .tickets/, TODO.md as the ordered ledger.
-The file's directory follows the ticket's state: backlog and blocked sit in
-the root, in-progress tickets in in-progress/, done tickets in done/.
+The file's directory follows the ticket's state: backlog tickets sit in the
+root, blocked tickets in blocked/, in-progress tickets in in-progress/,
+done tickets in done/.
 Every mechanical step (state changes, ledger, claim commits) goes through
 this script; agents edit ticket bodies for prose only.
 """
@@ -17,11 +18,11 @@ import sys
 
 PROG = "tickets"
 STATES = ("backlog", "inprogress", "blocked", "done")
-# The directory a ticket file lives in follows its state: backlog and
-# blocked sit in the root, the other two in their own subdirectory.
+# The directory a ticket file lives in follows its state; backlog is the
+# only state whose file sits in the root.
 STATE_DIR = {"backlog": "", "inprogress": "in-progress",
-             "blocked": "", "done": "done"}
-SUBDIRS = ("", "in-progress", "done")
+             "blocked": "blocked", "done": "done"}
+SUBDIRS = ("", "in-progress", "blocked", "done")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PROTECTED_BRANCHES = ("main", "master")
 
@@ -721,7 +722,7 @@ def cmd_lint(args):
         problems.append(msg)
 
     names = []
-    for sub in ("", "in-progress", "done"):
+    for sub in SUBDIRS:
         d = os.path.join(t, sub) if sub else t
         if not os.path.isdir(d):
             continue
@@ -931,7 +932,7 @@ def cmd_stop_check(args):
     if t is None:
         sys.exit(0)
     mine = []
-    for sub in ("", "in-progress", "done"):
+    for sub in SUBDIRS:
         d = os.path.join(t, sub) if sub else t
         if not os.path.isdir(d):
             continue
@@ -974,8 +975,8 @@ commands:
   version                      print the skill version
   stop-check                   Stop hook entry point; reads hook JSON
 
-Ticket files sit in the directory their state maps to: backlog and blocked
-in the root, inprogress in in-progress/, done in done/.
+Ticket files sit in the directory their state maps to: backlog in the root,
+blocked in blocked/, inprogress in in-progress/, done in done/.
 """
 
 

@@ -290,7 +290,9 @@ the claimed slugs and saying the worktree exists to work on them. Claude Code
 loads that file into every session started in the worktree, so the session
 learns its context ticket without being told. The file is untracked and is
 not required for the claim, which the frontmatter and the claim commit
-already carry. A session can also work on a ticket without a worktree: the
+already carry. Binding is optional: by default `take` binds in a linked
+worktree and not in the main checkout, which stays free for taking tickets
+without being reoriented toward them; `--bind` and `--no-bind` override. A session can also work on a ticket without a worktree: the
 invocation itself names the ticket, and a session that took a ticket finds it
 by its own session id in the frontmatter.
 

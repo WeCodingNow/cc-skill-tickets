@@ -521,11 +521,25 @@ def note_move(moved, old, new):
         moved[new] = os.path.dirname(old)
 
 
+def in_linked_worktree():
+    """True when the cwd is a linked worktree rather than the main checkout."""
+    code, git_dir = try_run(["git", "rev-parse", "--git-dir"])
+    code2, common = try_run(["git", "rev-parse", "--git-common-dir"])
+    if code != 0 or code2 != 0:
+        return False
+    return os.path.realpath(git_dir) != os.path.realpath(common)
+
+
 def cmd_take(args):
+    bind_flags = {a for a in args if a in ("--bind", "--no-bind")}
+    args = [a for a in args if a not in ("--bind", "--no-bind")]
+    if len(bind_flags) > 1:
+        die("--bind and --no-bind exclude each other")
     args, opts = take_args(args, {"--session"})
     if len(args) != 1:
-        die("usage: tickets take <slug> [--session ID]")
+        die("usage: tickets take <slug> [--session ID] [--bind|--no-bind]")
     slug = args[0]
+    bind = "--bind" in bind_flags if bind_flags else in_linked_worktree()
     sid = my_session(opts.get("--session"))
     t = require_tickets()
     order = batch(t, slug, sid)
@@ -540,7 +554,8 @@ def cmd_take(args):
     fix_links(t, moved)
     paths.add(os.path.join(t, "TODO.md"))
     commit(t, f"take {slug}", sorted(paths))
-    write_context_rule(t, order)
+    if bind:
+        write_context_rule(t, order)
     if len(order) > 1:
         out(f"took {slug} with batch: {', '.join(s for s in order if s != slug)}")
     else:
@@ -945,7 +960,9 @@ commands:
   init --nested|--in-project   create .tickets/, TODO.md and the thin rule
   new <slug> "<title>" [--depends a,b]
                                create a backlog ticket
-  take <slug> [--session ID]   claim the ticket and its dependency batch
+  take <slug> [--session ID] [--bind|--no-bind]
+                               claim the ticket and its dependency batch;
+                               binds by default only in a linked worktree
   done <slug> [--session ID]   finish the ticket
   block <slug> "<summary>" [--note "..."]
                                block the ticket

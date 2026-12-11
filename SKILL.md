@@ -36,7 +36,11 @@ The full specification lives in
   where the work happens (for example "no worktree" or "stay in this
   checkout"), ask whether to create a worktree for the ticket before
   claiming it. Then run `tickets take <slug>` in the checkout the work will
-  happen in. This claims the ticket, its whole dependency batch, commits the
+  happen in. Without a flag, `take` writes the context rule
+  `.claude/rules/ticket.md` only in a worktree and leaves the main checkout
+  unbound; do not ask about it. Pass `--bind` or `--no-bind` only when the
+  user says whether the checkout should be oriented to the ticket, or when
+  the worktree was not created for the ticket (`--no-bind`). This claims the ticket, its whole dependency batch, commits the
   claim, and binds that worktree. Then work on what the user actually
   asked for (see [The context ticket](#the-context-ticket)).
 - `tickets new <slug> "<title>" [--depends a,b]` — create a ticket in

@@ -59,7 +59,7 @@ ledger line by hand to set the priority.
 ## take
 
 ```
-tickets take <slug> [--session ID]
+tickets take <slug> [--session ID] [--bind|--no-bind]
 ```
 
 Computes the batch: the ticket plus its `depends`, transitively. A `done`
@@ -67,9 +67,14 @@ dependency is satisfied; an `inprogress` dependency held by another session
 aborts the take (wait, or ask the human if that session looks dead); a
 `blocked` dependency with unresolved `###` sections aborts the take. Every
 ticket in the batch becomes `inprogress` with the session id, the ledger
-lines follow, one commit `take <slug>` carries it all. Then writes the
-worktree binding: `.claude/rules/ticket.md` in the current worktree, one
-bullet per batch ticket.
+lines follow, one commit `take <slug>` carries it all. Then, when binding,
+writes `.claude/rules/ticket.md` in the current worktree, one bullet per
+batch ticket.
+
+Binding is optional. Without a flag the script binds in a linked worktree
+and does not bind in the main checkout, so a ticket taken there does not
+orient later sessions in that checkout. `--bind` and `--no-bind` override
+the default.
 
 ## done
 

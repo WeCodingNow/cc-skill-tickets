@@ -5,6 +5,7 @@ system. Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design; it is the
 authority on the format, the states and the procedures.
 
 - [Layout](#layout)
+- [Installing](#installing)
 - [Versioning](#versioning)
 - [Contribution rules](#contribution-rules)
 
@@ -15,6 +16,9 @@ SKILL.md          the skill: triggers, invocation flows, judgment rules
 ARCHITECTURE.md   the design and the specification
 AGENTS.md         this file
 VERSION           the semantic version
+install.py        configuration plus entry point; delegates to the vendored engine
+vendor/extension-installer/
+                  the installer engine, vendored as a git submodule
 scripts/tickets   shim that runs the installed `tickets` CLI: init, new,
                   take, done, block, release, lint, ledger, where,
                   version, stop-check
@@ -29,6 +33,28 @@ references/commands.md
 The CLI is the `tickets-cli` Python package (`uv tool install
 ~/Code/tickets-cli`), which the skill requires on `PATH`. Its package
 version and `VERSION` move together.
+
+## Installing
+
+Run the installer to symlink the skill into a skills directory:
+
+```sh
+./install.py --global   # into ~/.claude/skills
+./install.py            # into ./.claude/skills of the current directory,
+                        # assumed to be a Claude-powered project
+./install.py --uninstall --global   # remove the link --global created
+```
+
+The installer is driven by the [`vendor/extension-installer`](./vendor/extension-installer/)
+engine, a git submodule of this repo; the configuration it runs lives at the
+top of [`install.py`](./install.py), and installs the skill under the name
+`tickets`. Only the skill directory is installed; the `tickets` CLI keeps
+its own setup. The hooks ship in the skill's own `SKILL.md` frontmatter, so
+the symlink registers them. On install, an existing correct symlink is left
+alone; anything else already at the destination is backed up, never
+overwritten. On uninstall, only a symlink pointing at this repo is removed;
+anything else is refused. `./install.py --global --check` reports whether
+the installed link matches the repo.
 
 ## Versioning
 
